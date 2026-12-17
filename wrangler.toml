@@ -1,0 +1,19 @@
+name = "astopper01"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+# Replace with a domain you own that is proxied through Cloudflare (orange cloud).
+routes = [{ pattern = "example.com/*", zone_name = "example.com" }]
+
+# Create with: npx wrangler kv namespace create GUARD   then paste the id here.
+kv_namespaces = [{ binding = "GUARD", id = "PASTE_KV_NAMESPACE_ID" }]
+
+[vars]
+MODE = "shadow"          # "shadow" logs only, "block" returns 403 to flagged visitors
+BLOCK_SECONDS = "3600"   # block length after a decoy hit; planted-key use blocks 24x longer
+STRIKE_LIMIT = "3"       # scanner-style 404s within 10 minutes before flagging
+TARPIT_MS = "3000"       # delay added to every answer a flagged visitor gets
+ALLOW_IPS = ""           # comma-separated IPs of your own scanners and monitors
+ALERT_WEBHOOK = ""       # Slack or Teams incoming-webhook URL (optional)
+
+# Secret, set once with hidden input:  npx wrangler secret put HONEY_SECRET
