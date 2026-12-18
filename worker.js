@@ -9,6 +9,7 @@
 //      is counted even when no decoy is touched and the user-agent looks like a browser.
 //   4. Slows down flagged visitors (tarpit) and sends an alert to a webhook.
 //   5. SHADOW mode logs only. BLOCK mode returns 403 to flagged visitors.
+//   6. Fails open: if KV or the guard itself breaks, the request goes to your site untouched.
 //
 // Bindings: GUARD (KV namespace). Secret: HONEY_SECRET. Vars: see wrangler.toml.
 
@@ -32,7 +33,15 @@ const DECOYS = {
 
 // Paths that only a scanner asks for. A 404 on one of these counts as a strike.
 const PROBE =
-  /(^\/\.[a-z])|\.(env|sql|bak|old|zip|tar|gz|pem|key|ya?ml|ini|log)$|\/(wp-admin|wp-content|phpmyadmin|cgi-bin|actuator|server-status|vendor\/phpunit|debug|swagger|graphql|_profiler|telescope|\.well-known\/security)|(id_rsa|credentials|secrets?|passwd)/i;
+  /(^\/\.[a-z])|\.(env|sql|bak|old|zip|tar|gz|pem|key|ya?ml|ini|log)$|\/(wp-admin|wp-content|phpmyadmin|cgi-bin|actuator|server-status|vendor\/phpunit|debug|swagger|graphql|_profiler|telescope|\.well-known\/security)|(id_rsa|credentials|secrets?|passwd)|(zz+[-_]?not?[-_]?exist|non-?existent)/i;
+// The last group is the "does this site answer 404 properly?" check that agent frameworks send
+// before mapping a site: a made-up path such as /zzz-nonexistent-xyz123.
+
+// Clients that name themselves as an attack framework or one of its helpers. Renamed forks drop
+// these strings, so this is a cheap extra signal and never the main one. Each request with such a
+// user-agent counts as one strike, whatever the path and whatever the origin answers.
+const TOOL_UA =
+  /\barte?x[-_\/]|\bartex\)?$|artexverify|scopeweaver|pentest-recon|spa-api-recon|hexstrike|cyberstrike|pentagi|\bnorma\/\d/i;
 
 const TOKEN_RE = /dg_live_([a-f0-9]{24})([a-f0-9]{8})/;
 
@@ -110,67 +119,107 @@ async function flag(env, ctx, req, visitor, reason, severity, seconds) {
   await alertOut(env, ctx, event);
 }
 
+const PASS = 'pass';             // send to the origin, do not count strikes
+const PASS_AND_COUNT = 'count';  // send to the origin, then count scanner-style misses
+
+function logError(where, err) {
+  console.log(JSON.stringify({
+    time: new Date().toISOString(), severity: 'ERROR', reason: 'guard failed open', where,
+    error: String(err && err.message || err).slice(0, 200),
+  }));
+}
+
+// Decides what to do before the origin is contacted. Returns a Response to answer directly,
+// or PASS / PASS_AND_COUNT. May throw (KV outage, missing secret); the caller then fails open.
+async function guard(req, env, ctx, visitor, ip, path) {
+  const url = new URL(req.url);
+  const blockMode = (env.MODE || 'shadow') === 'block';
+  const base = parseInt(env.BLOCK_SECONDS || '3600', 10);
+  const tarpit = parseInt(env.TARPIT_MS || '3000', 10);
+  const allow = (env.ALLOW_IPS || '').split(',').map(s => s.trim()).filter(Boolean);
+
+  if (allow.includes(ip)) return PASS;
+
+  // 1. Already flagged?
+  if (await env.GUARD.get('block:' + visitor)) {
+    if (blockMode) {
+      await sleep(tarpit);
+      return new Response('Forbidden', { status: 403 });
+    }
+    return PASS; // shadow mode: watch, do not block
+  }
+
+  // 2. Is someone using bait we handed out earlier? Check URL, headers and small bodies.
+  let haystack = url.search + ' ' +
+    (req.headers.get('authorization') || '') + ' ' +
+    (req.headers.get('x-api-key') || '') + ' ' +
+    (req.headers.get('cookie') || '');
+  const len = parseInt(req.headers.get('content-length') || '0', 10);
+  if (req.method !== 'GET' && req.method !== 'HEAD' && len > 0 && len < 8192) {
+    haystack += ' ' + await req.clone().text();
+  }
+  const used = await findToken(env.HONEY_SECRET, haystack);
+  if (used) {
+    const origin = await env.GUARD.get('tok:' + used);
+    await flag(env, ctx, req, visitor,
+      `used planted key (first handed to ${origin || 'unknown'})`, 'HIGH', base * 24);
+    await sleep(tarpit);
+    return new Response(blockMode ? 'Forbidden' : 'Unauthorized', { status: blockMode ? 403 : 401 });
+  }
+
+  // 3. Decoy path: hand out fresh bait, flag, answer slowly.
+  const kind = DECOYS[path];
+  if (kind) {
+    const token = await mintToken(env.HONEY_SECRET);
+    await env.GUARD.put('tok:' + token, visitor, { expirationTtl: 60 * 60 * 24 * 30 });
+    await flag(env, ctx, req, visitor, 'opened decoy', 'MEDIUM', base);
+    await sleep(tarpit);
+    const [body, type] = bait(kind, token);
+    return new Response(body, { status: 200, headers: { 'content-type': type, 'cache-control': 'no-store' } });
+  }
+
+  return PASS_AND_COUNT;
+}
+
+// 4. Count scanner-style misses and self-named attack tools.
+async function countStrike(req, env, ctx, visitor, path, status) {
+  const namedTool = TOOL_UA.test(req.headers.get('user-agent') || '');
+  const probe = (status === 404 || status === 403) && PROBE.test(path);
+  if (!namedTool && !probe) return;
+  const k = 'strikes:' + visitor;
+  const n = parseInt((await env.GUARD.get(k)) || '0', 10) + 1;
+  const limit = parseInt(env.STRIKE_LIMIT || '3', 10);
+  if (n >= limit) {
+    const what = namedTool ? 'requests from a self-named attack tool or probes' : 'probes for sensitive paths';
+    await flag(env, ctx, req, visitor, `${n} ${what}`, 'MEDIUM', parseInt(env.BLOCK_SECONDS || '3600', 10));
+  } else {
+    await env.GUARD.put(k, String(n), { expirationTtl: 600 });
+  }
+}
+
 export default {
   async fetch(req, env, ctx) {
-    const url = new URL(req.url);
-    const path = url.pathname.toLowerCase().replace(/\/+$/, '') || '/';
+    const path = new URL(req.url).pathname.toLowerCase().replace(/\/+$/, '') || '/';
     const ip = req.headers.get('cf-connecting-ip') || '0.0.0.0';
     const visitor = visitorKey(ip);
-    const blockMode = (env.MODE || 'shadow') === 'block';
-    const base = parseInt(env.BLOCK_SECONDS || '3600', 10);
-    const tarpit = parseInt(env.TARPIT_MS || '3000', 10);
-    const allow = (env.ALLOW_IPS || '').split(',').map(s => s.trim()).filter(Boolean);
 
-    if (allow.includes(ip)) return fetch(req);
-
-    // 1. Already flagged?
-    if (await env.GUARD.get('block:' + visitor)) {
-      if (blockMode) {
-        await sleep(tarpit);
-        return new Response('Forbidden', { status: 403 });
-      }
-      return fetch(req); // shadow mode: watch, do not block
+    // Fail open: a broken guard must never take the site down with it.
+    let verdict;
+    try {
+      verdict = await guard(req, env, ctx, visitor, ip, path);
+    } catch (err) {
+      logError('guard', err);
+      verdict = PASS;
     }
+    if (verdict instanceof Response) return verdict;
 
-    // 2. Is someone using bait we handed out earlier? Check URL, headers and small bodies.
-    let haystack = url.search + ' ' +
-      (req.headers.get('authorization') || '') + ' ' +
-      (req.headers.get('x-api-key') || '') + ' ' +
-      (req.headers.get('cookie') || '');
-    const len = parseInt(req.headers.get('content-length') || '0', 10);
-    if (req.method !== 'GET' && req.method !== 'HEAD' && len > 0 && len < 8192) {
-      haystack += ' ' + await req.clone().text();
-    }
-    const used = await findToken(env.HONEY_SECRET, haystack);
-    if (used) {
-      const origin = await env.GUARD.get('tok:' + used);
-      await flag(env, ctx, req, visitor,
-        `used planted key (first handed to ${origin || 'unknown'})`, 'HIGH', base * 24);
-      await sleep(tarpit);
-      return new Response(blockMode ? 'Forbidden' : 'Unauthorized', { status: blockMode ? 403 : 401 });
-    }
-
-    // 3. Decoy path: hand out fresh bait, flag, answer slowly.
-    const kind = DECOYS[path];
-    if (kind) {
-      const token = await mintToken(env.HONEY_SECRET);
-      await env.GUARD.put('tok:' + token, visitor, { expirationTtl: 60 * 60 * 24 * 30 });
-      await flag(env, ctx, req, visitor, 'opened decoy', 'MEDIUM', base);
-      await sleep(tarpit);
-      const [body, type] = bait(kind, token);
-      return new Response(body, { status: 200, headers: { 'content-type': type, 'cache-control': 'no-store' } });
-    }
-
-    // 4. Real traffic goes to the origin. Count scanner-style misses.
+    // Real traffic goes to the origin, exactly once. Errors from the origin itself are not ours to hide.
     const res = await fetch(req);
-    if ((res.status === 404 || res.status === 403) && PROBE.test(path)) {
-      const k = 'strikes:' + visitor;
-      const n = parseInt((await env.GUARD.get(k)) || '0', 10) + 1;
-      const limit = parseInt(env.STRIKE_LIMIT || '3', 10);
-      if (n >= limit) {
-        await flag(env, ctx, req, visitor, `${n} probes for sensitive paths`, 'MEDIUM', base);
-      } else {
-        await env.GUARD.put(k, String(n), { expirationTtl: 600 });
+    if (verdict === PASS_AND_COUNT) {
+      try {
+        await countStrike(req, env, ctx, visitor, path, res.status);
+      } catch (err) {
+        logError('strikes', err);
       }
     }
     return res;

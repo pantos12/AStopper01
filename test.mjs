@@ -10,7 +10,9 @@ const mk = (mode) => {
   };
 };
 const ctx = { waitUntil() {} };
+let originCalls = 0;
 globalThis.fetch = async (req) => {
+  originCalls++;
   const p = new URL(req.url).pathname;
   return new Response(p === '/' || p === '/pricing' ? 'ok' : 'nope', { status: p === '/' || p === '/pricing' ? 200 : 404 });
 };
@@ -49,5 +51,34 @@ ok('IPv6 neighbour in same /64 blocked', (await call(env, '/', '2001:db8:1:2:bbb
 env = mk('shadow');
 await call(env, '/.env', '2.2.2.2');
 ok('shadow mode records but does not block', (await call(env, '/pricing', '2.2.2.2')).status === 200 && env.store.has('block:2.2.2.2'));
+
+// Fail open: a broken KV or a missing secret must never break the site
+env = mk('block');
+env.GUARD = { get: async () => { throw new Error('KV down'); }, put: async () => { throw new Error('KV down'); } };
+ok('KV outage: normal page still served', (await call(env, '/pricing', '1.1.1.1')).status === 200);
+ok('KV outage: decoy path falls through to origin, no 500', (await call(env, '/.env', '2.2.2.2')).status === 404);
+env = mk('block');
+env.GUARD.put = async () => { throw new Error('KV write limit'); };
+originCalls = 0;
+r = await call(env, '/db.sql', '6.6.6.6', { method: 'POST', body: 'x=1', headers: { 'content-length': '3' } });
+ok('KV write failure after origin answer: response kept, origin called once', r.status === 404 && originCalls === 1);
+env = mk('block');
+delete env.HONEY_SECRET;
+ok('missing HONEY_SECRET: site still served', (await call(env, '/pricing', '1.1.1.1', { headers: { 'x-api-key': 'dg_live_' + 'a'.repeat(32) } })).status === 200);
+
+// Self-named attack tools and the "not-found canary" probe
+env = mk('block');
+for (let i = 0; i < 3; i++) await call(env, '/pricing', '8.8.8.1', { headers: { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) artex-verify/1.0' } });
+ok('3 requests from a self-named attack tool flag the visitor', (await call(env, '/', '8.8.8.1')).status === 403);
+ok('flag reason names the tool signal', JSON.parse(env.store.get('block:8.8.8.1')).reason.includes('self-named'));
+for (const ua of ['Mozilla/5.0 (spa-api-recon spider)', 'pentest-recon', 'norma/0.4'])
+  await call(env, '/pricing', '8.8.8.2', { headers: { 'user-agent': ua } });
+ok('helper tools of the frameworks count too', (await call(env, '/', '8.8.8.2')).status === 403);
+for (const ua of ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36',
+  'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)', 'curl/8.5.0', 'LaTeX-fetch/1.0 normal/2 vortex/1'])
+  for (let i = 0; i < 3; i++) await call(env, '/pricing', '8.8.8.3', { headers: { 'user-agent': ua } });
+ok('browsers, crawlers and curl are not treated as attack tools', (await call(env, '/', '8.8.8.3')).status === 200);
+for (const p of ['/zzz-nonexistent-xyz123', '/zz-notexist-a1', '/artx-nonexistent']) await call(env, p, '8.8.8.4');
+ok('not-found canary probes count as strikes', (await call(env, '/', '8.8.8.4')).status === 403);
 
 process.exit(fail ? 1 : 0);

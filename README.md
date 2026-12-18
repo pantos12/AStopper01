@@ -7,6 +7,8 @@ A free, self-hosted tripwire for AI hacking agents (ARTEX, Cairn, HexStrike and 
 - Serves decoy files (`/.env`, `/.git/config`, fake admin pages) that real visitors never open.
 - Gives every prober a unique fake API key. If that key is used again from any address, the new address is flagged and tied back to the original one.
 - Scores behaviour, not names: 3 scanner-style misses in 10 minutes flag a visitor even with no decoy hit.
+- Counts clients that name themselves as an attack tool (for example `artex-verify/1.0`) and the made-up "does this 404?" paths agents send before mapping a site.
+- Fails open: if Workers KV or the guard itself breaks, requests go to your site untouched.
 - Slows flagged visitors down and sends an alert to a Slack or Teams webhook.
 - `shadow` mode logs only. `block` mode returns 403.
 
