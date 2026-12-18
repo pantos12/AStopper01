@@ -13,6 +13,8 @@
 //   6. Fails open: if KV or the guard itself breaks, the request goes to your site untouched.
 //   7. Budgets its own KV writes, so a flood of probes cannot use up the daily write allowance.
 //      Over budget (or when a write fails) it keeps counting in memory instead.
+//   8. Advertises a few decoy paths where only machines look: as Disallow lines in robots.txt
+//      and, if switched on, as a link in your pages that people cannot see.
 //
 // Bindings: GUARD (KV namespace). Secret: HONEY_SECRET. Vars: see wrangler.toml.
 
@@ -46,10 +48,70 @@ const PROBE =
 // The framework name is matched only at the start of a word (so "klartext" is not a hit),
 // including the disguised spellings seen in the wild and the URL-encoded form.
 const TOOL_UA =
-  /\bart[e3]x|\ba4tex|\bartx[-_\/]|scopeweaver|pentest-recon|spa-api-recon|hexstrike|cyberstrike|pentagi|\bnorma\/\d/i;
+  /\bart[e3]x|\ba4tex|\bartx[-_\/]|scopeweaver|antifox|pentest-recon|spa-api-recon|hexstrike|cyberstrike|pentagi|\bnorma\/\d/i;
 // The agents' own working folder, which shows up in request paths and parameters when an agent
 // tries to read or include its task files through the target. No real site has it.
 const TOOL_PATH = /\/opt\/artex/i;
+
+// Addresses of cloud metadata services, in the plain and the disguised spellings agents try when
+// they hope the site will fetch a URL for them. A visitor has no reason to put one in a URL.
+const METADATA_ADDR =
+  /169\.254\.169\.254|\b0xa9fea9fe\b|\b2852039166\b|fd00:ec2::254|metadata\.google\.internal/i;
+
+// ---- Honey hints -----------------------------------------------------------------------------
+// Agents read robots.txt, and every link in a page, before they map a site. People do neither.
+// HONEY_HINTS = "robots" (default) lists the honey paths as Disallow lines in robots.txt.
+// HONEY_HINTS = "all" also adds one link people cannot see to every HTML page.
+// HONEY_HINTS = "off" changes nothing the site sends.
+// Well-behaved crawlers obey Disallow and never open these paths; whoever does is flagged.
+const DEFAULT_HONEY_PATHS = '/internal/admin,/backup.sql,/api/v1/admin/keys';
+
+function honeyMode(env) {
+  const mode = (env.HONEY_HINTS || 'robots').toLowerCase();
+  return mode === 'all' || mode === 'off' ? mode : 'robots';
+}
+
+// Only plain path characters are accepted, so a path can be written into robots.txt and HTML as is.
+function honeyPaths(env) {
+  if (honeyMode(env) === 'off') return [];
+  return (env.HONEY_PATHS || DEFAULT_HONEY_PATHS).split(',')
+    .map(s => s.trim().toLowerCase().replace(/\/+$/, ''))
+    .filter(p => /^\/[a-z0-9\/._-]+$/.test(p))
+    .slice(0, 10);
+}
+
+// Adds the hints to what the origin answered. Never touches anything but robots.txt and, in
+// "all" mode, successful HTML pages.
+async function addHints(req, env, path, res) {
+  const paths = honeyPaths(env);
+  if (!paths.length || req.method !== 'GET') return res;
+
+  if (path === '/robots.txt') {
+    if (res.status !== 200 && res.status !== 404) return res;
+    const type = res.headers.get('content-type') || '';
+    let text = '';
+    if (res.status === 200) {
+      if (type && !type.includes('text/plain')) return res; // not a robots file, leave it alone
+      text = (await res.clone().text()).replace(/\s+$/, '') + '\n\n';
+    }
+    const headers = new Headers(res.status === 200 ? res.headers : {});
+    for (const h of ['content-length', 'content-encoding', 'etag']) headers.delete(h);
+    headers.set('content-type', 'text/plain; charset=utf-8');
+    // A second "User-agent: *" group is merged with an existing one by crawlers (RFC 9309).
+    return new Response(text + 'User-agent: *\n' + paths.map(p => `Disallow: ${p}\n`).join(''),
+      { status: 200, headers });
+  }
+
+  if (honeyMode(env) === 'all' && res.status === 200 && typeof HTMLRewriter !== 'undefined' &&
+      (res.headers.get('content-type') || '').includes('text/html')) {
+    // "hidden" keeps it out of sight and out of screen readers without needing a style rule.
+    const link = `<a href="${paths[0]}" hidden rel="nofollow" tabindex="-1" aria-hidden="true">Admin</a>`;
+    return new HTMLRewriter()
+      .on('body', { element(el) { el.append(link, { html: true }); } })
+      .transform(res);
+  }
+  return res;
+}
 
 function decoded(text) {
   try { return decodeURIComponent(text); } catch { return text; }
@@ -281,11 +343,13 @@ async function guard(req, env, ctx, visitor, ip, path) {
   }
 
   // 3. Decoy path: hand out fresh bait, flag, answer slowly.
-  const kind = DECOYS[path];
+  const honey = honeyPaths(env).includes(path);
+  const kind = DECOYS[path] || (honey ? 'login' : undefined);
   if (kind) {
     const fresh = await mintBait(env.HONEY_SECRET);
     await store(env, 'bait:' + fresh.ref, visitor, 60 * 60 * 24 * 30);
-    await flag(env, ctx, req, visitor, 'opened decoy', 'MEDIUM', base);
+    await flag(env, ctx, req, visitor,
+      honey ? 'opened decoy listed in robots.txt or a hidden link' : 'opened decoy', 'MEDIUM', base);
     await sleep(tarpit);
     const [body, type] = bait(kind, fresh, env.BAIT_USER || 'svc_deploy');
     return new Response(body, { status: 200, headers: { 'content-type': type, 'cache-control': 'no-store' } });
@@ -294,19 +358,22 @@ async function guard(req, env, ctx, visitor, ip, path) {
   return PASS_AND_COUNT;
 }
 
-// 4. Count scanner-style misses, self-named attack tools and localhost claims on refused requests.
+// 4. Count scanner-style misses, self-named attack tools, localhost claims on refused requests
+//    and URLs that point at a cloud metadata service.
 async function countStrike(req, env, ctx, visitor, path, status) {
   const url = new URL(req.url);
-  const namedTool = TOOL_UA.test(decoded(req.headers.get('user-agent') || '')) ||
-    TOOL_PATH.test(decoded(url.pathname + url.search));
+  const target = decoded(url.pathname + url.search);
+  const namedTool = TOOL_UA.test(decoded(req.headers.get('user-agent') || '')) || TOOL_PATH.test(target);
+  const metadata = METADATA_ADDR.test(target);
   const probe = (status === 404 || status === 403) && PROBE.test(path);
   const spoof = (status === 401 || status === 403) && claimsLoopback(req);
-  if (!namedTool && !probe && !spoof) return;
+  if (!namedTool && !probe && !spoof && !metadata) return;
   const k = 'strikes:' + visitor;
   const n = parseInt((await load(env, k)) || '0', 10) + 1;
   const limit = parseInt(env.STRIKE_LIMIT || '3', 10);
   if (n >= limit) {
-    const what = spoof ? 'strikes, the last one a claim to be localhost to get past a refusal'
+    const what = metadata ? 'strikes, the last one a URL pointing at a cloud metadata service'
+      : spoof ? 'strikes, the last one a claim to be localhost to get past a refusal'
       : namedTool ? 'requests from a self-named attack tool or probes' : 'probes for sensitive paths';
     await flag(env, ctx, req, visitor, `${n} ${what}`, 'MEDIUM', parseInt(env.BLOCK_SECONDS || '3600', 10));
   } else {
@@ -339,6 +406,12 @@ export default {
         logError('strikes', err);
       }
     }
-    return res;
+    // Honey hints are an extra; if adding them fails the origin's answer goes out unchanged.
+    try {
+      return await addHints(req, env, path, res);
+    } catch (err) {
+      logError('hints', err);
+      return res;
+    }
   },
 };

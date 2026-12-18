@@ -138,3 +138,54 @@ What changed because of it:
   agents' working folder is a strike whatever the origin answers.
 - README: removed a duplicated fail-open line.
 - Tests: 40 -> 57, all passing.
+
+## 2026-12-18 (fourth run, 15:55 UTC)
+
+What was new since the third entry (five hours earlier; 7 lookups, two primary reports read in
+full for the first time):
+
+- **Shadowserver's honeypot numbers, read in full.** Almost every request from fingerprinted
+  framework addresses carried a browser-like user-agent, many spoofed; the rest were stock curl,
+  Python, Go and aiohttp clients. About six in ten addresses tried to relay traffic through the
+  sensor to other hosts. Roughly one in ten went for credentials: `.env` files (sometimes through
+  path traversal), Git metadata, default logins, and credential files of AI coding assistants. A
+  smaller group probed AI and automation services (model-listing endpoints, MCP endpoints, n8n,
+  Dify, Flowise, MLflow). Most addresses worked in short bursts of dozens of requests a minute.
+  Confirms that names in the user-agent are a minor signal and decoy `.env`/Git files the right
+  bait. [Shadowserver](https://www.shadowserver.org/news/agentic-ai-attack-frameworks-in-the-wild-what-our-scans-and-honeypots-show/)
+- **A Cairn agent against a real platform.** The Cloud Security Alliance note on the Perplexity
+  disclosure (2 Dec) describes two weeks of probing: about 28,000 guessed API routes, thousands of
+  storage lookups for files such as `.env.production` and `.aws/credentials` (both already decoys
+  here), and repeated attempts to make link-fetching features reach the cloud metadata address,
+  including hexadecimal and decimal spellings, redirects and DNS tricks. When command-line clients
+  were refused it switched to a scripted Chromium, and it opened a new account each time a
+  per-account limit hit, so per-identity counters each saw little. No obstacle made it give up.
+  [CSA](https://labs.cloudsecurityalliance.org/research/csa-research-note-cairn-autonomous-agent-credential-harvesti/)
+- **Renamed forks are the norm.** Spectrum counted 47 ARTEX variants and dozens of consoles under
+  other names (ScopeWeaver, AntiFox and many one-offs), plus builds matching no public release.
+  Supports treating tool names as a lead only; their user-agent list adds nothing beyond what is
+  already matched. [Spectrum](https://www.spectrum.security/blog/offensive-ai-tools-in-the-wild)
+  (first part read; the fingerprint catalogue concerns attacker consoles, not target-side traffic)
+- **Reddit, titles only:** two r/cybersecurity threads this week on wasting agents' time with
+  elaborate fake environments ([one](https://www.reddit.com/r/cybersecurity/comments/1yn6l1v/honeypot_microverse_gpu_cluster_for_artex_to/),
+  [two](https://www.reddit.com/r/cybersecurity/comments/1ykcsiy/aipowered_cyberattacks_can_be_disrupted_by_tetris/)).
+  Same direction as the "fake win" backlog idea; not read, nothing taken.
+- X search for 15 to 18 December returned nothing.
+- **Seen and not adopted:** ArtexPot coverage again (hack-back; stays rejected).
+
+What changed because of it:
+
+- **Honey paths in robots.txt and a hidden link** (backlog item 4). Choices made:
+  - Default `HONEY_HINTS = "robots"`: the Worker adds a `User-agent: *` group with `Disallow`
+    lines for the honey paths to the site's `robots.txt`; if the site has none (404) it serves a
+    small one. Other answers (errors, HTML soft-404s, HEAD) are left alone.
+  - The hidden link is opt-in (`"all"`), because it changes every HTML page. It uses the `hidden`
+    attribute, `rel="nofollow"`, and is out of the tab order and of screen readers.
+  - `HONEY_PATHS` (default `/internal/admin,/backup.sql,/api/v1/admin/keys`) lets each site use
+    its own; paths not already decoys get the fake sign-in page. Only plain path characters are
+    accepted, at most ten. `"off"` leaves all answers untouched.
+  - If adding a hint fails, the origin's answer goes out unchanged. No KV writes are added.
+- **Metadata-address strike**: a URL (path or query, decoded) containing a cloud metadata address,
+  plain, hexadecimal or decimal, counts as one strike whatever the origin answers.
+- AntiFox (an ARTEX fork named by Shadowserver) added to the self-named tool match.
+- Tests: 57 -> 82, all passing.

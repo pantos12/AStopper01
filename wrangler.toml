@@ -18,5 +18,7 @@ ALERT_WEBHOOK = ""       # Slack or Teams incoming-webhook URL (optional)
 KV_WRITES_PER_MINUTE = "20"  # cap on KV writes per minute; past it the guard counts in memory
 KV_WRITES_PER_DAY = "800"     # cap on KV writes per day (free plan allows 1,000)
 BAIT_USER = "svc_deploy"      # user name shown next to the bait password; pick one no real account uses
+HONEY_HINTS = "robots"        # "robots" lists honey paths in robots.txt; "all" also adds a hidden link to HTML pages; "off" changes nothing
+HONEY_PATHS = "/internal/admin,/backup.sql,/api/v1/admin/keys"  # decoy paths to advertise; use ones that fit your site and that nothing real uses
 
 # Secret, set once with hidden input:  npx wrangler secret put HONEY_SECRET

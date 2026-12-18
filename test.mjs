@@ -13,9 +13,12 @@ const mk = (mode) => {
 };
 const ctx = { waitUntil() {} };
 let originCalls = 0;
+let originOverride = null;
 globalThis.fetch = async (req) => {
   originCalls++;
   const p = new URL(req.url).pathname;
+  const special = originOverride && originOverride(p);
+  if (special) return special;
   if (p === '/staff') return new Response('no', { status: 403 });
   return new Response(p === '/' || p === '/pricing' ? 'ok' : 'nope', { status: p === '/' || p === '/pricing' ? 200 : 404 });
 };
@@ -192,5 +195,92 @@ ok('KV write refused: prober is blocked from memory', (await call(env, '/pricing
 clock += 3600001;
 ok('a block kept in memory expires on time', (await call(env, '/pricing', '11.3.0.1')).status === 200);
 Date.now = realNow;
+
+// Honey hints: decoy paths advertised in robots.txt and in a link people cannot see
+const robotsLines = (text) => text.split('\n').filter(l => l.startsWith('Disallow: ')).map(l => l.slice(10));
+env = mk('block');
+r = await call(env, '/robots.txt', '12.0.0.1');
+let robots = await r.text();
+ok('site without robots.txt gets one listing the honey paths', r.status === 200 &&
+  r.headers.get('content-type').startsWith('text/plain') && robots.startsWith('User-agent: *\n') &&
+  robotsLines(robots).join() === '/internal/admin,/backup.sql,/api/v1/admin/keys');
+ok('reading robots.txt flags nobody', (await call(env, '/pricing', '12.0.0.1')).status === 200 && env.puts === 0);
+r = await call(env, '/api/v1/admin/keys', '12.0.0.2');
+ok('following a robots.txt honey path serves bait', r.status === 200 && /dg_live_/.test(await r.text()));
+ok('and blocks the visitor', (await call(env, '/pricing', '12.0.0.2')).status === 403);
+ok('the alert says the path came from robots.txt or a hidden link',
+  JSON.parse(env.store.get('block:12.0.0.2')).reason.includes('robots.txt'));
+originOverride = (p) => p === '/robots.txt' ? new Response('User-agent: *\nDisallow: /cart\nSitemap: https://site.test/sitemap.xml\n',
+  { headers: { 'content-type': 'text/plain', 'content-length': '70', etag: '"abc"', 'cache-control': 'max-age=60' } }) : null;
+r = await call(env, '/robots.txt', '12.0.0.1');
+robots = await r.text();
+ok('an existing robots.txt is kept and extended', robots.startsWith('User-agent: *\nDisallow: /cart\nSitemap:') &&
+  robotsLines(robots).join() === '/cart,/internal/admin,/backup.sql,/api/v1/admin/keys');
+ok('its other headers survive, stale length and etag do not', r.headers.get('cache-control') === 'max-age=60' &&
+  !r.headers.has('content-length') && !r.headers.has('etag'));
+ok('HEAD robots.txt is left alone', (await (await call(env, '/robots.txt', '12.0.0.1', { method: 'HEAD' })).text()).includes('/internal') === false);
+originOverride = (p) => p === '/robots.txt' ? new Response('<html>soft 404</html>', { headers: { 'content-type': 'text/html' } }) : null;
+ok('an HTML answer on /robots.txt is left alone', (await (await call(env, '/robots.txt', '12.0.0.1')).text()) === '<html>soft 404</html>');
+originOverride = (p) => p === '/robots.txt' ? new Response('down', { status: 503 }) : null;
+ok('an origin error on /robots.txt is passed through', (await call(env, '/robots.txt', '12.0.0.1')).status === 503);
+originOverride = null;
+env = mk('block');
+env.HONEY_PATHS = '/Staff-Portal/, /old-crm ,bad path,/x"><script>,/';
+r = await call(env, '/robots.txt', '12.0.1.1');
+ok('own honey paths are used, unsafe or malformed ones dropped', robotsLines(await r.text()).join() === '/staff-portal,/old-crm');
+r = await call(env, '/staff-portal', '12.0.1.2');
+ok('an own honey path becomes a decoy with bait', r.status === 200 && /dg_live_/.test(await r.text()));
+ok('default honey paths not in the own list are still ordinary decoys', (await call(env, '/backup.sql', '12.0.1.3')).status === 200);
+env = mk('block');
+env.HONEY_HINTS = 'off';
+env.HONEY_PATHS = '/staff-portal';
+ok('hints off: robots.txt untouched', (await call(env, '/robots.txt', '12.0.2.1')).status === 404);
+ok('hints off: own honey path is not a decoy', (await call(env, '/staff-portal', '12.0.2.2')).status === 404 &&
+  (await call(env, '/pricing', '12.0.2.2')).status === 200);
+
+// Hidden link. HTMLRewriter exists only inside Workers, so a small stand-in records what is added.
+const page = () => new Response('<html><body><h1>Shop</h1></body></html>', { headers: { 'content-type': 'text/html; charset=utf-8' } });
+originOverride = (p) => p === '/shop' ? page() : p === '/data.json' ? new Response('{}', { headers: { 'content-type': 'application/json' } }) : null;
+env = mk('block');
+env.HONEY_HINTS = 'all';
+ok('no HTMLRewriter available: page served unchanged', (await (await call(env, '/shop', '12.1.0.1')).text()) === '<html><body><h1>Shop</h1></body></html>');
+globalThis.HTMLRewriter = class {
+  on(selector, handler) { this.selector = selector; this.handler = handler; return this; }
+  transform(res) {
+    let added = '';
+    this.handler.element({ append: (html, opts) => { added += opts?.html ? html : ''; } });
+    return new Response(res.body.pipeThrough(new TextDecoderStream()).pipeThrough(new TransformStream({
+      transform: (chunk, c) => c.enqueue(chunk.replace('</' + this.selector + '>', added + '</' + this.selector + '>')),
+    })).pipeThrough(new TextEncoderStream()), res);
+  }
+};
+r = await call(env, '/shop', '12.1.0.1');
+let html = await r.text();
+ok('"all" mode adds one hidden link to the first honey path',
+  html.includes('<a href="/internal/admin" hidden rel="nofollow" tabindex="-1" aria-hidden="true">Admin</a></body>') &&
+  html.split('<a ').length === 2);
+ok('non-HTML answers get no link', (await (await call(env, '/data.json', '12.1.0.1')).text()) === '{}');
+ok('error pages get no link', !(await (await call(env, '/missing', '12.1.0.1')).text()).includes('<a '));
+env.HONEY_HINTS = 'robots';
+ok('default mode never touches pages', (await (await call(env, '/shop', '12.1.0.1')).text()) === '<html><body><h1>Shop</h1></body></html>');
+env.HONEY_HINTS = 'all';
+globalThis.HTMLRewriter = class { on() { throw new Error('rewriter broke'); } };
+ok('a failing rewrite still serves the page', (await (await call(env, '/shop', '12.1.0.1')).text()).includes('<h1>Shop</h1>'));
+delete globalThis.HTMLRewriter;
+originOverride = null;
+
+// URLs pointing at a cloud metadata service (a fetch-this-for-me attempt) count as strikes
+env = mk('block');
+for (const q of ['/preview?url=http://169.254.169.254/latest/meta-data/', '/pricing?u=http%3A%2F%2F0xA9FEA9FE%2F', '/fetch?target=http://2852039166/'])
+  await call(env, q, '13.0.0.1');
+ok('3 metadata-address URLs flag, plain or disguised, whatever the origin answers', (await call(env, '/', '13.0.0.1')).status === 403 &&
+  JSON.parse(env.store.get('block:13.0.0.1')).reason.includes('metadata'));
+await call(env, '/search?q=169.254.169.254', '13.0.0.2');
+ok('a single mention does not flag', (await call(env, '/', '13.0.0.2')).status === 200);
+for (const q of ['/pricing?id=2852039166123', '/pricing?ip=169.254.1.1', '/pricing?v=10.169.254.16'])
+  await call(env, q, '13.0.0.3');
+ok('look-alike numbers and other addresses are not strikes', !env.store.has('strikes:13.0.0.3'));
+for (let i = 0; i < 3; i++) await call(env, '/pricing', '13.0.0.4', { headers: { 'user-agent': 'AntiFox-worker/1.2' } });
+ok('a fork that names itself is counted like its parent', (await call(env, '/', '13.0.0.4')).status === 403);
 
 process.exit(fail ? 1 : 0);

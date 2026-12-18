@@ -9,6 +9,8 @@ A free, self-hosted tripwire for AI hacking agents (ARTEX, Cairn, HexStrike and 
 - Scores behaviour, not names: 3 scanner-style misses in 10 minutes flag a visitor even with no decoy hit.
 - Counts clients that name themselves as an attack tool (for example `artex-verify/1.0`, also disguised spellings), requests that mention the agents' own working folder, and the made-up "does this 404?" paths agents send before mapping a site.
 - Counts a refused request that claims to come from localhost (a common trick to get past a 403) as a strike, like a scanner-style miss.
+- Advertises decoy paths where only machines look. By default it adds `Disallow` lines for the paths in `HONEY_PATHS` to your `robots.txt` (or serves a small one if your site has none). Well-behaved crawlers stay away; an agent that follows them is flagged at once. Set `HONEY_HINTS = "all"` to also add one link people cannot see to every HTML page, or `"off"` to leave your site's answers untouched.
+- Counts a URL that points at a cloud metadata service (plain or disguised address) as a strike: it is an attempt to make your site fetch its own cloud credentials.
 - Slows flagged visitors down and sends an alert to a Slack or Teams webhook.
 - `shadow` mode logs only. `block` mode returns 403.
 - Fails open: if KV or the guard breaks, requests go to your site untouched.
@@ -19,6 +21,7 @@ A free, self-hosted tripwire for AI hacking agents (ARTEX, Cairn, HexStrike and 
 - Stop the very first request.
 - Stop an attacker who signs in with a real stolen password and never probes.
 - See a bait password inside a request body of 8 KB or more, or one sent in a form the Worker does not read (for example hashed by the client before sending).
+- Tell a crawler that ignores `robots.txt` from an attacker: both are flagged when they open a honey path. Add crawlers you rely on to `ALLOW_IPS` if that happens.
 - Block instantly worldwide: Workers KV can take up to about a minute to sync.
 - Share flags between Worker instances while over the write budget: memory is per instance and is lost on restart, and the write counters are per instance too, so the cap is approximate.
 

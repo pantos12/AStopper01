@@ -15,12 +15,13 @@ One or two items are taken per automatic run, top first unless research says oth
       password anywhere flags the sender and names the first prober (2026-12-18, third run).
 - [x] Tool names without a separator, disguised or URL-encoded, and the agents' working folder in
       a request path or query, count as strikes (2026-12-18, third run; source: Harness hunt).
+- [x] Honey paths in robots.txt (on by default) and a hidden HTML link (opt-in, `HONEY_HINTS =
+      "all"`); own paths via `HONEY_PATHS` (2026-12-18, fourth run).
+- [x] A URL pointing at a cloud metadata service counts as a strike; AntiFox added to the
+      self-named tools (2026-12-18, fourth run; sources: CSA Cairn note, Shadowserver).
 
 ## Open
 
-- [ ] Honey paths in robots.txt and a hidden HTML link, since agents read both. (2026-12-18: also
-      `llms.txt` and the OpenAPI document, which agents fetch first; source r/AusCyber live test.
-      Bait inside the real site is reported to work better than isolated decoys; source X post.)
 - [ ] Stronger visitor identity than IP alone (ASN plus user-agent and header-order hash) for
       visitors that rotate addresses. (Source 2026-12-18: Elastic reports frameworks return from new
       proxies and user-agents after a block.)
@@ -65,6 +66,20 @@ One or two items are taken per automatic run, top first unless research says oth
       padded with look-alike strings can hide a bait password; bodies of 8 KB or more are not read.
 - [ ] Plain decoy error pages: decoys and blocks already reveal little; review that no answer
       hints at what was detected. (Source: NCSC, agents read every error.)
+- [ ] Honey hints follow-ups: decoy `llms.txt` entry and a decoy OpenAPI document (agents fetch
+      both first; source r/AusCyber live test); derive the default honey paths from the secret so
+      installs do not all advertise the same three; skip flagging Cloudflare-verified search
+      crawlers on honey paths if the plan exposes that signal. Decision for Djuro: whether the
+      hidden link should be on by default.
+- [ ] Relay attempts: requests that try to use the site as a proxy (a full URL for another host
+      in the request line, or CONNECT) as a strike. (Source: Shadowserver, six in ten framework
+      addresses tried it.) Needs a check of what Cloudflare passes through to a Worker.
+- [ ] AI-service probes: model-listing, MCP and automation-tool paths (n8n, Dify, Flowise, MLflow)
+      as PROBE entries, and AI coding assistant credential files as decoys. (Source: Shadowserver.)
+      Needs care on sites that really serve such paths.
+- [ ] Headless-browser fallback: agents switch to a scripted Chromium when command-line clients
+      are refused, so user-agent and client-family signals weaken; favours bait and path signals.
+      (Source: CSA Cairn note.) No change needed now; keep in mind for the identity item.
 
 ## Rejected
 
