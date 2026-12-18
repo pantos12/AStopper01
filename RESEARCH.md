@@ -189,3 +189,48 @@ What changed because of it:
   plain, hexadecimal or decimal, counts as one strike whatever the origin answers.
 - AntiFox (an ARTEX fork named by Shadowserver) added to the self-named tool match.
 - Tests: 57 -> 82, all passing.
+
+## 2026-12-18 (fifth run, 20:55 UTC)
+
+What was new since the fourth entry (five hours earlier; 9 lookups, very little new):
+
+- **A detection summary with concrete numbers.** CyberLearner's overview of offensive AI agents
+  (updated 12 Dec, not read before) restates Elastic's hunt as a threshold: one outside address
+  sending 20 or more requests with three or more kinds of client inside a minute. It also lists
+  default client names for HexStrike and CyberStrikeAI (both already matched here) and stresses
+  that most traffic uses ordinary browser, curl or Python strings, so no match means nothing. Its
+  response advice: after blocking an address, revoke the sessions and tokens it obtained, because
+  a block does not end a session the agent already holds. Secondary source; the second half of
+  the article is a how-to for building such agents and was not used.
+  [CyberLearner](https://cyberlearner.org/blog/the-art-of-offensive-ai)
+- **Daylight published a defender's guide** (17 Dec). Only the landing page was readable (the
+  guide is a gated PDF, not fetched). Its outline matches this project's direction: remove the
+  hints agents plan from (API documents, source maps), put canaries where agents look, give
+  agents no useful feedback (generic errors, decoys, tarpits), and detect by rhythm instead of by
+  user-agent or address. [Daylight](https://daylight.ai/resources/artex-defenders-guide)
+- **Headlines only:** a threat-intel digest says Unit 42 has tied an extortion group to ARTEX
+  ([MaxwellCTI digest](https://buttondown.com/WiseGuru/archive/the-executive-by-maxwellcti-digest-december-17/));
+  CrowdStrike lists a 9 Dec post on ARTEX for security leaders
+  ([link](https://www.crowdstrike.com/en-us/blog/rise-of-artex-how-security-leaders-must-respond/)).
+  Neither read; nothing taken.
+- X search for 17 to 18 December returned nothing. The Reddit search for the past week returned
+  only unrelated posts.
+
+What changed because of it (no new research finding drove this run; the top open backlog item
+was taken, which earlier Elastic and NCSC notes on proxy rotation already supported):
+
+- **Stronger visitor identity** (backlog item 5). A fingerprint is built from the network (ASN),
+  user-agent, the set of header names, language and encoding headers, and TLS version, cipher and
+  HTTP version, and stored only as a keyed hash. Choices made:
+  - A Worker cannot see header order, so the set of header names is used, leaving out headers
+    that change from request to request (cookies, referer, forwarded-for and similar).
+  - The fingerprint is never blocked on its own, since many innocent visitors share one. It
+    does two things: strikes add up across addresses with the same fingerprint (flag at twice
+    `STRIKE_LIMIT`, counted in memory, no KV write), and once a client is flagged, a single
+    strike from the same fingerprint at a new address flags that address and names the first.
+  - Cost: one extra KV write per flag (a decoy hit is now three writes) and one extra read per
+    strike. Ordinary requests cost nothing extra.
+  - `IDENTITY = "off"` (new var in wrangler.toml, default "on") restores address-only behaviour.
+    With no ASN on the request the Worker behaves as before.
+  - Limit: a client that changes network or user-agent between requests is not linked.
+- Tests: 82 -> 99, all passing.

@@ -14,6 +14,7 @@ A free, self-hosted tripwire for AI hacking agents (ARTEX, Cairn, HexStrike and 
 - Slows flagged visitors down and sends an alert to a Slack or Teams webhook.
 - `shadow` mode logs only. `block` mode returns 403.
 - Fails open: if KV or the guard breaks, requests go to your site untouched.
+- Recognises a returning client by more than its address: network (ASN), user-agent, the set of headers it sends and its TLS settings. Strikes add up across addresses that share all of these (flag at twice `STRIKE_LIMIT`), and once a client is flagged, one more strike from a matching client at a new address flags that address at once. The fingerprint is never blocked on its own, because many innocent visitors share one. `IDENTITY = "off"` switches it off.
 - Budgets its own KV writes (`KV_WRITES_PER_MINUTE`, `KV_WRITES_PER_DAY`) so a flood of probes cannot use up the daily allowance. Over budget it keeps counting in memory.
 
 ## What it cannot do
@@ -23,6 +24,7 @@ A free, self-hosted tripwire for AI hacking agents (ARTEX, Cairn, HexStrike and 
 - See a bait password inside a request body of 8 KB or more, or one sent in a form the Worker does not read (for example hashed by the client before sending).
 - Tell a crawler that ignores `robots.txt` from an attacker: both are flagged when they open a honey path. Add crawlers you rely on to `ALLOW_IPS` if that happens.
 - Block instantly worldwide: Workers KV can take up to about a minute to sync.
+- Follow an attacker who changes network, user-agent or client between requests (for example through home-connection proxies or a scripted browser): the fingerprint then changes too. Planted keys and passwords still follow them.
 - Share flags between Worker instances while over the write budget: memory is per instance and is lost on restart, and the write counters are per instance too, so the cap is approximate.
 
 ## Deploy

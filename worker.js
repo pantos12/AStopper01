@@ -15,6 +15,9 @@
 //      Over budget (or when a write fails) it keeps counting in memory instead.
 //   8. Advertises a few decoy paths where only machines look: as Disallow lines in robots.txt
 //      and, if switched on, as a link in your pages that people cannot see.
+//   9. Recognises a returning client by more than its address: network (ASN), user-agent, the
+//      set of headers it sends and its TLS settings. Strikes add up across addresses that share
+//      all of these, and after a flag one more strike from a matching client flags it at once.
 //
 // Bindings: GUARD (KV namespace). Secret: HONEY_SECRET. Vars: see wrangler.toml.
 
@@ -183,6 +186,27 @@ function visitorKey(ip) {
   return ip.includes(':') ? ip.split(':').slice(0, 4).join(':') + '::/64' : ip;
 }
 
+// A second identity for visitors that change address: the network (ASN) plus how the client
+// presents itself. Workers do not expose the order of headers, so the set of header names is used
+// instead, without the ones that vary from request to request. Many innocent people share a
+// fingerprint (same provider, same browser), so it is never blocked on its own; it only makes
+// strikes add up across addresses. Returns null when the network is unknown or IDENTITY is "off".
+const VARYING_HEADER =
+  /^(cf-|x-forwarded-|content-|if-|sec-fetch-|true-client-ip$|forwarded$|cookie$|authorization$|x-api-key$|referer$|origin$|range$|host$|cache-control$|pragma$|upgrade-insecure-requests$|purpose$|priority$)/;
+
+async function fingerprint(req, env) {
+  const cf = req.cf;
+  if ((env.IDENTITY || 'on') === 'off' || !cf || cf.asn == null) return null;
+  const names = [...req.headers.keys()]
+    .filter(n => !VARYING_HEADER.test(n) && !SOURCE_HEADERS.includes(n)).sort();
+  const parts = [
+    cf.asn, req.headers.get('user-agent') || '', names.join(','),
+    req.headers.get('accept-language') || '', req.headers.get('accept-encoding') || '',
+    cf.tlsVersion || '', cf.tlsCipher || '', cf.httpProtocol || '',
+  ];
+  return (await hmacHex(env.HONEY_SECRET, 'fp\n' + parts.join('\n'))).slice(0, 16);
+}
+
 function bait(kind, { token, password }, user) {
   switch (kind) {
     case 'env':
@@ -288,7 +312,11 @@ async function flag(env, ctx, req, visitor, reason, severity, seconds) {
     asn: req.cf?.asn ?? 'n/a', country: req.cf?.country ?? 'n/a',
     mode: env.MODE || 'shadow',
   };
+  const fp = await fingerprint(req, env);
+  if (fp) event.fingerprint = fp;
   await store(env, 'block:' + visitor, JSON.stringify(event), seconds);
+  // Remember the client, so a strike from the same client at a new address flags at once.
+  if (fp) await store(env, 'fp:' + fp, visitor, seconds, 0.5);
   await alertOut(env, ctx, event);
 }
 
@@ -371,11 +399,30 @@ async function countStrike(req, env, ctx, visitor, path, status) {
   const k = 'strikes:' + visitor;
   const n = parseInt((await load(env, k)) || '0', 10) + 1;
   const limit = parseInt(env.STRIKE_LIMIT || '3', 10);
-  if (n >= limit) {
+  const block = parseInt(env.BLOCK_SECONDS || '3600', 10);
+
+  // The same client seen from other addresses. The shared count lives in memory only, so it
+  // costs no KV write; a flagged client's fingerprint is looked up only when a strike happens.
+  const fp = await fingerprint(req, env);
+  let flaggedAs = null;
+  let shared = 0;
+  if (fp) {
+    shared = parseInt(memoryGet('fpstrikes:' + fp) || '0', 10) + 1;
+    memoryPut('fpstrikes:' + fp, String(shared), 600);
+    if (n < limit) flaggedAs = await load(env, 'fp:' + fp);
+    if (flaggedAs === visitor) flaggedAs = null;
+  }
+  if (flaggedAs) {
+    await flag(env, ctx, req, visitor,
+      `strike from a new address by the same network and client as flagged visitor ${flaggedAs}`, 'MEDIUM', block);
+  } else if (n < limit && shared >= limit * 2) {
+    await flag(env, ctx, req, visitor,
+      `${shared} strikes spread over several addresses of one network by the same client`, 'MEDIUM', block);
+  } else if (n >= limit) {
     const what = metadata ? 'strikes, the last one a URL pointing at a cloud metadata service'
       : spoof ? 'strikes, the last one a claim to be localhost to get past a refusal'
       : namedTool ? 'requests from a self-named attack tool or probes' : 'probes for sensitive paths';
-    await flag(env, ctx, req, visitor, `${n} ${what}`, 'MEDIUM', parseInt(env.BLOCK_SECONDS || '3600', 10));
+    await flag(env, ctx, req, visitor, `${n} ${what}`, 'MEDIUM', block);
   } else {
     await store(env, k, String(n), 600, 0.5);
   }

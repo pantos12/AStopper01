@@ -283,4 +283,67 @@ ok('look-alike numbers and other addresses are not strikes', !env.store.has('str
 for (let i = 0; i < 3; i++) await call(env, '/pricing', '13.0.0.4', { headers: { 'user-agent': 'AntiFox-worker/1.2' } });
 ok('a fork that names itself is counted like its parent', (await call(env, '/', '13.0.0.4')).status === 403);
 
+// Stronger identity: network (ASN) + client fingerprint, for visitors that rotate addresses
+const callCf = (env, path, ip, cf, headers = {}) => {
+  const req = new Request('https://site.test' + path, { headers: { 'cf-connecting-ip': ip, ...headers } });
+  Object.defineProperty(req, 'cf', { value: cf });
+  return worker.fetch(req, env, ctx);
+};
+const curl = { 'user-agent': 'curl/8.5.0', accept: '*/*' };
+const tls = { tlsVersion: 'TLSv1.3', tlsCipher: 'AEAD-AES256-GCM-SHA384', httpProtocol: 'HTTP/2' };
+env = mk('block');
+for (const p of ['/.svn/entries', '/db.sql', '/phpmyadmin']) await callCf(env, p, '14.0.0.1', { asn: 64501, ...tls }, curl);
+ok('flag records a fingerprint when the network is known', /^[a-f0-9]{16}$/.test(JSON.parse(env.store.get('block:14.0.0.1')).fingerprint));
+ok('fingerprint is not blocked on its own', (await callCf(env, '/pricing', '14.0.0.2', { asn: 64501, ...tls }, curl)).status === 200);
+await callCf(env, '/old.zip', '14.0.0.2', { asn: 64501, ...tls }, curl);
+ok('one strike from the same client at a new address flags at once', (await callCf(env, '/', '14.0.0.2', { asn: 64501, ...tls }, curl)).status === 403 &&
+  JSON.parse(env.store.get('block:14.0.0.2')).reason.includes('14.0.0.1'));
+await callCf(env, '/old.zip', '14.0.0.3', { asn: 64999, ...tls }, curl);
+ok('same client on another network is not linked', (await callCf(env, '/', '14.0.0.3', { asn: 64999, ...tls }, curl)).status === 200);
+await callCf(env, '/old.zip', '14.0.0.4', { asn: 64501, ...tls }, { ...curl, 'user-agent': 'Mozilla/5.0' });
+ok('another client on the same network is not linked', (await callCf(env, '/', '14.0.0.4', { asn: 64501, ...tls }, { ...curl, 'user-agent': 'Mozilla/5.0' })).status === 200);
+await callCf(env, '/old.zip', '14.0.0.5', { asn: 64501, ...tls, tlsCipher: 'OTHER' }, curl);
+ok('different TLS settings are not linked', (await callCf(env, '/', '14.0.0.5', { asn: 64501, ...tls, tlsCipher: 'OTHER' }, curl)).status === 200);
+await callCf(env, '/old.zip', '14.0.0.6', { asn: 64501, ...tls }, { ...curl, cookie: 'a=1', referer: 'https://x.test/', 'x-forwarded-for': '8.8.8.8' });
+ok('per-request headers (cookie, referer, forwarded-for) do not change the fingerprint', (await callCf(env, '/', '14.0.0.6', { asn: 64501, ...tls }, curl)).status === 403);
+
+env = mk('block');
+const paths = ['/a.sql', '/b.bak', '/c.zip', '/d.pem', '/e.key', '/f.log'];
+for (let i = 0; i < 5; i++) await callCf(env, paths[i], '15.0.0.' + (i + 1), { asn: 64502, ...tls }, curl);
+ok('5 strikes over 5 addresses do not flag yet', ![1, 2, 3, 4, 5].some(i => env.store.has('block:15.0.0.' + i)));
+await callCf(env, paths[5], '15.0.0.6', { asn: 64502, ...tls }, curl);
+ok('6th strike from one client spread over addresses flags the sender', (await callCf(env, '/', '15.0.0.6', { asn: 64502, ...tls }, curl)).status === 403 &&
+  JSON.parse(env.store.get('block:15.0.0.6')).reason.includes('several addresses'));
+ok('earlier addresses stay unflagged until they strike again', (await callCf(env, '/', '15.0.0.1', { asn: 64502, ...tls }, curl)).status === 200);
+await callCf(env, '/g.sql', '15.0.0.1', { asn: 64502, ...tls }, curl);
+ok('and are flagged on their next strike', (await callCf(env, '/', '15.0.0.1', { asn: 64502, ...tls }, curl)).status === 403);
+for (let i = 0; i < 8; i++) await callCf(env, '/pricing', '15.0.1.' + i, { asn: 64503, ...tls }, curl);
+for (let i = 0; i < 8; i++) await callCf(env, '/typo-' + i, '15.0.2.' + i, { asn: 64503, ...tls }, curl);
+ok('ordinary pages and ordinary 404s from one client over many addresses never flag',
+  ![...env.store.keys()].some(k => k.startsWith('block:15.0.1.') || k.startsWith('block:15.0.2.')));
+
+env = mk('block');
+let before = env.puts;
+await callCf(env, '/.env', '16.0.0.1', { asn: 64504, ...tls }, curl);
+ok('a decoy hit with a known network costs three writes', env.puts - before === 3);
+await callCf(env, '/x.sql', '16.0.0.2', { asn: 64504, ...tls }, curl);
+ok('decoy hit then one strike from the same client elsewhere flags', env.store.has('block:16.0.0.2'));
+
+env = mk('block');
+env.IDENTITY = 'off';
+for (const p of ['/.svn/entries', '/db.sql', '/phpmyadmin']) await callCf(env, p, '17.0.0.1', { asn: 64505, ...tls }, curl);
+await callCf(env, '/old.zip', '17.0.0.2', { asn: 64505, ...tls }, curl);
+ok('IDENTITY=off: no fingerprint stored, no linking', !JSON.parse(env.store.get('block:17.0.0.1')).fingerprint &&
+  ![...env.store.keys()].some(k => k.startsWith('fp:')) && !env.store.has('block:17.0.0.2'));
+
+env = mk('block');
+for (const p of ['/.svn/entries', '/db.sql', '/phpmyadmin']) await call(env, p, '18.0.0.1', { headers: curl });
+ok('unknown network: works as before, no fingerprint', env.store.has('block:18.0.0.1') && ![...env.store.keys()].some(k => k.startsWith('fp:')));
+
+env = mk('block');
+env.GUARD.get = async k => { if (k.startsWith('fp:')) throw new Error('kv down'); return env.store.get(k) ?? null; };
+originCalls = 0;
+r = await callCf(env, '/old.zip', '19.0.0.1', { asn: 64506, ...tls }, curl);
+ok('a failing fingerprint lookup fails open', r.status === 404 && originCalls === 1);
+
 process.exit(fail ? 1 : 0);

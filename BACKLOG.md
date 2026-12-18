@@ -19,12 +19,13 @@ One or two items are taken per automatic run, top first unless research says oth
       "all"`); own paths via `HONEY_PATHS` (2026-12-18, fourth run).
 - [x] A URL pointing at a cloud metadata service counts as a strike; AntiFox added to the
       self-named tools (2026-12-18, fourth run; sources: CSA Cairn note, Shadowserver).
+- [x] Stronger visitor identity than IP alone: network (ASN) plus user-agent, header set and TLS
+      settings; strikes add up across addresses, a flagged client's next strike from a new
+      address flags at once; never blocks on the fingerprint alone (2026-12-18, fifth run;
+      source: Elastic, NCSC on proxy rotation).
 
 ## Open
 
-- [ ] Stronger visitor identity than IP alone (ASN plus user-agent and header-order hash) for
-      visitors that rotate addresses. (Source 2026-12-18: Elastic reports frameworks return from new
-      proxies and user-agents after a block.)
 - [ ] Optional push of flagged addresses into a Cloudflare WAF IP list so blocking happens at the
       edge without the Worker.
 - [ ] Configurable decoy set per stack (WordPress, Laravel, Node, Django) and randomised bait values.
@@ -80,6 +81,15 @@ One or two items are taken per automatic run, top first unless research says oth
 - [ ] Headless-browser fallback: agents switch to a scripted Chromium when command-line clients
       are refused, so user-agent and client-family signals weaken; favours bait and path signals.
       (Source: CSA Cairn note.) No change needed now; keep in mind for the identity item.
+- [ ] Identity follow-ups: header order is not visible to a Worker, so the header set is used;
+      the shared strike count is in memory per instance; a client that changes network or
+      user-agent per request is not linked. Decision for Djuro: whether a flagged fingerprint
+      should also be tarpitted (slowed, not blocked) on its first request from a new address.
+- [ ] Client-mix signal, with numbers: 20 or more requests and three or more client families from
+      one address in a minute. (Source: Elastic's hunt as summarised by CyberLearner, 2026-12-18.)
+      Same item as "Client-mix signal" above; needs in-memory per-request counting.
+- [ ] README note: blocking an address does not end a session or token an agent already obtained;
+      owners should revoke those after a flag. (Source: CyberLearner, 2026-12-18.)
 
 ## Rejected
 
