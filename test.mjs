@@ -2,18 +2,21 @@ import worker from './worker.js';
 
 const mk = (mode) => {
   const store = new Map();
-  return {
+  const env = {
     MODE: mode, HONEY_SECRET: 'test-secret', TARPIT_MS: '0', BLOCK_SECONDS: '3600', STRIKE_LIMIT: '3',
-    ALLOW_IPS: '9.9.9.9',
-    GUARD: { get: async k => store.get(k) ?? null, put: async (k, v) => void store.set(k, v) },
+    ALLOW_IPS: '9.9.9.9', KV_WRITES_PER_MINUTE: '100000', KV_WRITES_PER_DAY: '100000',
+    GUARD: { get: async k => store.get(k) ?? null, put: async (k, v) => { env.puts++; store.set(k, v); } },
+    puts: 0,
     store,
   };
+  return env;
 };
 const ctx = { waitUntil() {} };
 let originCalls = 0;
 globalThis.fetch = async (req) => {
   originCalls++;
   const p = new URL(req.url).pathname;
+  if (p === '/staff') return new Response('no', { status: 403 });
   return new Response(p === '/' || p === '/pricing' ? 'ok' : 'nope', { status: p === '/' || p === '/pricing' ? 200 : 404 });
 };
 const call = (env, path, ip, init = {}) => worker.fetch(
@@ -80,5 +83,60 @@ for (const ua of ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 
 ok('browsers, crawlers and curl are not treated as attack tools', (await call(env, '/', '8.8.8.3')).status === 200);
 for (const p of ['/zzz-nonexistent-xyz123', '/zz-notexist-a1', '/artx-nonexistent']) await call(env, p, '8.8.8.4');
 ok('not-found canary probes count as strikes', (await call(env, '/', '8.8.8.4')).status === 403);
+
+// Localhost claims on refused requests (agents try this to get past a 403)
+env = mk('block');
+for (let i = 0; i < 3; i++) await call(env, '/staff', '10.1.1.1', { headers: { 'x-forwarded-for': '127.0.0.1' } });
+ok('3 refused requests claiming to be localhost flag the visitor', (await call(env, '/', '10.1.1.1')).status === 403);
+ok('flag reason names the localhost claim', JSON.parse(env.store.get('block:10.1.1.1')).reason.includes('localhost'));
+for (const h of [{ 'x-real-ip': 'localhost' }, { forwarded: 'for="[::1]:4711"' }, { 'x-forwarded-for': '203.0.113.9, 127.0.0.1' }])
+  await call(env, '/staff', '10.1.1.2', { headers: h });
+ok('other spellings and headers of the localhost claim count too', (await call(env, '/', '10.1.1.2')).status === 403);
+for (let i = 0; i < 4; i++) await call(env, '/staff', '10.1.1.3', { headers: { 'x-forwarded-for': '203.0.113.7, 10.0.0.12' } });
+for (let i = 0; i < 4; i++) await call(env, '/staff', '10.1.1.3');
+ok('ordinary proxy headers on a refused request do not flag', (await call(env, '/', '10.1.1.3')).status === 200);
+for (let i = 0; i < 4; i++) await call(env, '/pricing', '10.1.1.4', { headers: { 'x-forwarded-for': '127.0.0.1' } });
+ok('localhost claim on a page that is served anyway does not flag', (await call(env, '/', '10.1.1.4')).status === 200);
+
+// KV write budget. The clock is pinned so the per-minute and per-day counters start from zero.
+const realNow = Date.now;
+let clock = Date.UTC(2031, 0, 1, 12, 0, 0);
+Date.now = () => clock;
+env = mk('block');
+env.KV_WRITES_PER_MINUTE = '4';
+for (let i = 0; i < 40; i++) await call(env, '/.env', '11.0.0.' + i);
+ok('a flood of decoy hits writes to KV no more than the per-minute cap', env.puts === 4);
+ok('over budget, a prober is still blocked from memory', (await call(env, '/pricing', '11.0.0.39')).status === 403 && !env.store.has('block:11.0.0.39'));
+r = await call(env, '/.env', '11.0.1.1');
+const memToken = /dg_live_[a-f0-9]{32}/.exec(await r.text())?.[0];
+r = await call(env, '/pricing', '11.0.1.2', { headers: { 'x-api-key': memToken } });
+ok('over budget, a planted key is still caught and attributed', r.status === 403 && !env.store.has('tok:' + memToken));
+for (const p of ['/.svn/entries', '/db.sql', '/phpmyadmin']) await call(env, p, '11.0.1.3');
+ok('over budget, strikes are still counted', (await call(env, '/', '11.0.1.3')).status === 403);
+ok('over budget, ordinary visitors are unaffected', (await call(env, '/pricing', '11.0.1.4')).status === 200);
+clock += 60000;
+await call(env, '/.env', '11.0.2.1');
+ok('the budget refills in the next minute', env.puts === 6 && env.store.has('block:11.0.2.1'));
+clock += 600000;
+env = mk('block');
+env.KV_WRITES_PER_MINUTE = '4';
+for (let i = 0; i < 9; i++) await call(env, i % 3 ? '/db.sql' : '/x.bak', '11.1.0.' + i);
+ok('strike counters stop at half the budget, leaving room for flags', env.puts === 2);
+await call(env, '/.env', '11.1.1.1');
+ok('a flag still reaches KV after strike counters were cut off', env.store.has('block:11.1.1.1'));
+clock += 86400000;
+env = mk('block');
+env.KV_WRITES_PER_DAY = '3';
+for (let i = 0; i < 5; i++) { await call(env, '/.env', '11.2.0.' + i); clock += 60000; }
+ok('the per-day cap holds across minutes', env.puts === 3);
+clock += 86400000;
+env = mk('block');
+env.GUARD.put = async () => { throw new Error('KV daily limit exceeded'); };
+r = await call(env, '/.env', '11.3.0.1');
+ok('KV write refused: decoy is still served', r.status === 200 && /dg_live_/.test(await r.text()));
+ok('KV write refused: prober is blocked from memory', (await call(env, '/pricing', '11.3.0.1')).status === 403);
+clock += 3600001;
+ok('a block kept in memory expires on time', (await call(env, '/pricing', '11.3.0.1')).status === 200);
+Date.now = realNow;
 
 process.exit(fail ? 1 : 0);

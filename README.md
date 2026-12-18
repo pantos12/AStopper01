@@ -9,14 +9,18 @@ A free, self-hosted tripwire for AI hacking agents (ARTEX, Cairn, HexStrike and 
 - Scores behaviour, not names: 3 scanner-style misses in 10 minutes flag a visitor even with no decoy hit.
 - Counts clients that name themselves as an attack tool (for example `artex-verify/1.0`) and the made-up "does this 404?" paths agents send before mapping a site.
 - Fails open: if Workers KV or the guard itself breaks, requests go to your site untouched.
+- Counts a refused request that claims to come from localhost (a common trick to get past a 403) as a strike, like a scanner-style miss.
 - Slows flagged visitors down and sends an alert to a Slack or Teams webhook.
 - `shadow` mode logs only. `block` mode returns 403.
+- Fails open: if KV or the guard breaks, requests go to your site untouched.
+- Budgets its own KV writes (`KV_WRITES_PER_MINUTE`, `KV_WRITES_PER_DAY`) so a flood of probes cannot use up the daily allowance. Over budget it keeps counting in memory.
 
 ## What it cannot do
 
 - Stop the very first request.
 - Stop an attacker who signs in with a real stolen password and never probes.
 - Block instantly worldwide: Workers KV can take up to about a minute to sync.
+- Share flags between Worker instances while over the write budget: memory is per instance and is lost on restart, and the write counters are per instance too, so the cap is approximate.
 
 ## Deploy
 

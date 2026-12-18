@@ -10,6 +10,8 @@
 //   4. Slows down flagged visitors (tarpit) and sends an alert to a webhook.
 //   5. SHADOW mode logs only. BLOCK mode returns 403 to flagged visitors.
 //   6. Fails open: if KV or the guard itself breaks, the request goes to your site untouched.
+//   7. Budgets its own KV writes, so a flood of probes cannot use up the daily write allowance.
+//      Over budget (or when a write fails) it keeps counting in memory instead.
 //
 // Bindings: GUARD (KV namespace). Secret: HONEY_SECRET. Vars: see wrangler.toml.
 
@@ -42,6 +44,16 @@ const PROBE =
 // user-agent counts as one strike, whatever the path and whatever the origin answers.
 const TOOL_UA =
   /\barte?x[-_\/]|\bartex\)?$|artexverify|scopeweaver|pentest-recon|spa-api-recon|hexstrike|cyberstrike|pentagi|\bnorma\/\d/i;
+
+// Headers a client can set to pretend the request comes from the server itself. Agents try this
+// to get past a refusal. Only counted when the origin answered 401 or 403.
+const SOURCE_HEADERS = ['x-forwarded-for', 'x-real-ip', 'x-originating-ip', 'x-client-ip',
+  'x-remote-ip', 'x-remote-addr', 'x-custom-ip-authorization', 'forwarded'];
+const LOOPBACK = /(^|[\s,="\[])(127\.\d{1,3}\.\d{1,3}\.\d{1,3}|localhost|::1)(?=$|[\s,:;"\]])/i;
+
+function claimsLoopback(req) {
+  return SOURCE_HEADERS.some(h => LOOPBACK.test(req.headers.get(h) || ''));
+}
 
 const TOKEN_RE = /dg_live_([a-f0-9]{24})([a-f0-9]{8})/;
 
@@ -92,6 +104,65 @@ function bait(kind, token) {
   }
 }
 
+// ---- KV write budget -------------------------------------------------------------------------
+// Workers KV allows a limited number of writes per day (1,000 on the free plan). Every flag, bait
+// key and strike is a write, so an agent sending thousands of probes could use the allowance up
+// and leave the guard unable to record anything. Writes are therefore capped per minute and per
+// day. Past the cap, or when a write fails, the value is kept in this Worker instance's memory
+// instead: still enforced here, but not shared with other instances and lost on restart.
+// The counters are per instance too, so the cap is a damper, not an exact account.
+const memory = new Map(); // key -> { value, expires }
+const MEMORY_MAX = 5000;
+const spent = { minute: -1, inMinute: 0, day: -1, inDay: 0, warnedMinute: -1 };
+
+function memoryGet(key) {
+  const hit = memory.get(key);
+  if (!hit) return null;
+  if (hit.expires <= Date.now()) { memory.delete(key); return null; }
+  return hit.value;
+}
+
+function memoryPut(key, value, seconds) {
+  memory.delete(key); // re-insert so the oldest entry is always first
+  memory.set(key, { value, expires: Date.now() + seconds * 1000 });
+  if (memory.size > MEMORY_MAX) memory.delete(memory.keys().next().value);
+}
+
+// share < 1 lets less important writes (strike counters) stop earlier than flags and bait keys.
+function hasBudget(env, share) {
+  const minute = Math.floor(Date.now() / 60000);
+  const day = Math.floor(minute / 1440);
+  if (minute !== spent.minute) { spent.minute = minute; spent.inMinute = 0; }
+  if (day !== spent.day) { spent.day = day; spent.inDay = 0; }
+  const perMinute = parseInt(env.KV_WRITES_PER_MINUTE || '20', 10);
+  const perDay = parseInt(env.KV_WRITES_PER_DAY || '800', 10);
+  return spent.inMinute < perMinute * share && spent.inDay < perDay * share;
+}
+
+async function store(env, key, value, seconds, share = 1) {
+  if (hasBudget(env, share)) {
+    spent.inMinute++;
+    spent.inDay++;
+    try {
+      await env.GUARD.put(key, value, { expirationTtl: seconds });
+      return;
+    } catch (err) {
+      logError('kv write, kept in memory', err);
+    }
+  } else if (spent.warnedMinute !== spent.minute) {
+    spent.warnedMinute = spent.minute;
+    console.log(JSON.stringify({
+      time: new Date().toISOString(), severity: 'WARN', reason: 'KV write budget reached, counting in memory',
+      writesThisMinute: spent.inMinute, writesToday: spent.inDay,
+    }));
+  }
+  memoryPut(key, value, seconds);
+}
+
+async function load(env, key) {
+  return memoryGet(key) ?? await env.GUARD.get(key);
+}
+
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function alertOut(env, ctx, event) {
@@ -115,7 +186,7 @@ async function flag(env, ctx, req, visitor, reason, severity, seconds) {
     asn: req.cf?.asn ?? 'n/a', country: req.cf?.country ?? 'n/a',
     mode: env.MODE || 'shadow',
   };
-  await env.GUARD.put('block:' + visitor, JSON.stringify(event), { expirationTtl: seconds });
+  await store(env, 'block:' + visitor, JSON.stringify(event), seconds);
   await alertOut(env, ctx, event);
 }
 
@@ -141,7 +212,7 @@ async function guard(req, env, ctx, visitor, ip, path) {
   if (allow.includes(ip)) return PASS;
 
   // 1. Already flagged?
-  if (await env.GUARD.get('block:' + visitor)) {
+  if (await load(env, 'block:' + visitor)) {
     if (blockMode) {
       await sleep(tarpit);
       return new Response('Forbidden', { status: 403 });
@@ -160,7 +231,7 @@ async function guard(req, env, ctx, visitor, ip, path) {
   }
   const used = await findToken(env.HONEY_SECRET, haystack);
   if (used) {
-    const origin = await env.GUARD.get('tok:' + used);
+    const origin = await load(env, 'tok:' + used);
     await flag(env, ctx, req, visitor,
       `used planted key (first handed to ${origin || 'unknown'})`, 'HIGH', base * 24);
     await sleep(tarpit);
@@ -171,7 +242,7 @@ async function guard(req, env, ctx, visitor, ip, path) {
   const kind = DECOYS[path];
   if (kind) {
     const token = await mintToken(env.HONEY_SECRET);
-    await env.GUARD.put('tok:' + token, visitor, { expirationTtl: 60 * 60 * 24 * 30 });
+    await store(env, 'tok:' + token, visitor, 60 * 60 * 24 * 30);
     await flag(env, ctx, req, visitor, 'opened decoy', 'MEDIUM', base);
     await sleep(tarpit);
     const [body, type] = bait(kind, token);
@@ -181,19 +252,21 @@ async function guard(req, env, ctx, visitor, ip, path) {
   return PASS_AND_COUNT;
 }
 
-// 4. Count scanner-style misses and self-named attack tools.
+// 4. Count scanner-style misses, self-named attack tools and localhost claims on refused requests.
 async function countStrike(req, env, ctx, visitor, path, status) {
   const namedTool = TOOL_UA.test(req.headers.get('user-agent') || '');
   const probe = (status === 404 || status === 403) && PROBE.test(path);
-  if (!namedTool && !probe) return;
+  const spoof = (status === 401 || status === 403) && claimsLoopback(req);
+  if (!namedTool && !probe && !spoof) return;
   const k = 'strikes:' + visitor;
-  const n = parseInt((await env.GUARD.get(k)) || '0', 10) + 1;
+  const n = parseInt((await load(env, k)) || '0', 10) + 1;
   const limit = parseInt(env.STRIKE_LIMIT || '3', 10);
   if (n >= limit) {
-    const what = namedTool ? 'requests from a self-named attack tool or probes' : 'probes for sensitive paths';
+    const what = spoof ? 'strikes, the last one a claim to be localhost to get past a refusal'
+      : namedTool ? 'requests from a self-named attack tool or probes' : 'probes for sensitive paths';
     await flag(env, ctx, req, visitor, `${n} ${what}`, 'MEDIUM', parseInt(env.BLOCK_SECONDS || '3600', 10));
   } else {
-    await env.GUARD.put(k, String(n), { expirationTtl: 600 });
+    await store(env, k, String(n), 600, 0.5);
   }
 }
 

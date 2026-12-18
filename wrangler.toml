@@ -15,5 +15,7 @@ STRIKE_LIMIT = "3"       # scanner-style 404s within 10 minutes before flagging
 TARPIT_MS = "3000"       # delay added to every answer a flagged visitor gets
 ALLOW_IPS = ""           # comma-separated IPs of your own scanners and monitors
 ALERT_WEBHOOK = ""       # Slack or Teams incoming-webhook URL (optional)
+KV_WRITES_PER_MINUTE = "20"  # cap on KV writes per minute; past it the guard counts in memory
+KV_WRITES_PER_DAY = "800"     # cap on KV writes per day (free plan allows 1,000)
 
 # Secret, set once with hidden input:  npx wrangler secret put HONEY_SECRET

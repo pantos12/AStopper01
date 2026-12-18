@@ -47,3 +47,47 @@ What changed because of it:
   names a framework or helper is one strike regardless of path; invented "nonexistent" probe paths
   that 404 are strikes too. Three strikes flag as before.
 - Tests: 14 -> 23, all passing.
+
+## 2026-12-18 (second run, 05:55 UTC)
+
+What was new since the first entry (a few hours earlier, so little; 7 lookups):
+
+- **Probe volume is far above the free KV allowance.** A practitioner who ran ARTEX, Cairn and
+  CyberStrikeAI against their own decoy APIs logged about 31,000 probes over three runs; Cairn alone
+  sent roughly 20,000 in under six minutes, including thousands of login attempts. At one KV write
+  per strike that would exhaust a 1,000-writes-a-day plan in seconds.
+  [r/AusCyber post](https://www.reddit.com/r/AusCyber/comments/1yl8wtv/i_livetested_artex_cairn_and_cyberstrikeai/)
+  (the author sells a related product; treated as one person's lab data)
+- **Localhost claims to get past a refusal.** The same test saw an agent answer a 403 by resending
+  with a forwarded-for header set to the loopback address.
+- **Agents read machine-facing documents first.** All three frameworks fetched the OpenAPI
+  document, `llms.txt` and well-known files almost at once, and used hints in error messages to
+  fix their next request. Prompt-injection traps did nothing, because current harnesses fence off
+  what a target says as untrusted. Supports the honey-path backlog item; `llms.txt` added to it.
+- **Canaries still fire early; passive detection alone buys minutes.** A summary of Tracebit's
+  2026 range studies reports that ARTEX-fork runs touched a decoy credential in every run, usually
+  within five minutes, while slow or misleading static decoys (not model-driven ones) cut what
+  agents achieved. It also notes that cautious forks which look for honeypots become easier to
+  mislead with static notes. Useful for later "fake win" work: keep delay traps static and cheap.
+  [AgentsPulse summary](https://agentspulse.github.io/tutorials/canary-credentials-slow-ai-attacks/)
+  (secondary source with affiliate links; Tracebit originals not read this run)
+- **Decoy links people never see.** An X post on rebuilding defences says attackers in one ARTEX
+  intrusion went for real edge services and ignored isolated decoys, and recommends bait inside
+  the real site instead. [post](https://x.com/ResilientCyber/status/2132846301632983542)
+  (search snippet only). The X search itself returned nothing new.
+- **Seen and not adopted:** more hack-back material (ArtexPot explainers, a script claiming to shut
+  an agent down remotely on r/netsec). Offensive; stays rejected.
+- ThreatDefence published a rules-and-decoys repository
+  ([GitHub](https://github.com/ThreatDefence/agentic-attack-detections)); listing only, not read,
+  nothing copied.
+
+What changed because of it:
+
+- **KV write budget** (backlog item 2): writes are capped per minute and per day
+  (`KV_WRITES_PER_MINUTE` 20, `KV_WRITES_PER_DAY` 800). Past the cap, or when KV refuses a write,
+  flags, bait keys and strikes are kept in the Worker instance's memory, so blocking continues.
+  Strike counters stop at half the budget so flags keep priority. Limits: memory and counters are
+  per instance, so the cap is approximate and memory-only flags are not shared.
+- **Localhost claim as a strike**: a request the origin answers with 401 or 403 that carries a
+  loopback address in a client-source header counts as one strike.
+- Tests: 23 -> 40, all passing.

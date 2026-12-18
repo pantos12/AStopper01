@@ -7,14 +7,18 @@ One or two items are taken per automatic run, top first unless research says oth
 - [x] Fail open: any KV or internal error passes the request to the origin (2026-12-18).
 - [x] Self-named attack-tool user-agents and "not-found canary" paths count as strikes
       (2026-12-18; source: ThreatDefence, Wiz, Elastic write-ups, see RESEARCH.md).
+- [x] KV write budget: per-minute and per-day caps, in-memory fallback when over budget or when a
+      write fails (2026-12-18, second run).
+- [x] Refused request that claims to come from localhost counts as a strike (2026-12-18, second
+      run; source: r/AusCyber live test, see RESEARCH.md).
 
 ## Open
 
-- [ ] KV write budget: cap writes per minute so an attacker cannot exhaust the free-tier daily write
-      limit; degrade to in-memory counting. (More urgent now: tool user-agents add a write per request.)
 - [ ] Bait credentials: a decoy username/password pair that flags any visitor who later submits it
       to a real login path.
-- [ ] Honey paths in robots.txt and a hidden HTML link, since agents read both.
+- [ ] Honey paths in robots.txt and a hidden HTML link, since agents read both. (2026-12-18: also
+      `llms.txt` and the OpenAPI document, which agents fetch first; source r/AusCyber live test.
+      Bait inside the real site is reported to work better than isolated decoys; source X post.)
 - [ ] Stronger visitor identity than IP alone (ASN plus user-agent and header-order hash) for
       visitors that rotate addresses. (Source 2026-12-18: Elastic reports frameworks return from new
       proxies and user-agents after a block.)
@@ -41,8 +45,17 @@ One or two items are taken per automatic run, top first unless research says oth
       default because real single-page apps serve them. (Source: ThreatDefence.)
 - [ ] Shadow-mode caveat: a blocked visitor returning from a new address starts at zero strikes;
       document this in README once identity work lands.
+- [ ] Write budget follow-ups: skip the strike write for a self-named tool that is one request
+      from being flagged anyway; consider a Durable Object or the Cache API for a counter shared
+      between instances (the current cap is per instance). Needs Djuro's view on staying KV-only.
+- [ ] Login-spray signal: many failed POSTs to a login path from one visitor in a minute as
+      strikes. (Source: r/AusCyber live test, Cairn sent thousands.) Needs a per-site login path
+      setting to avoid false positives.
+- [ ] Keep any future delay or "fake win" decoy static (no model calls, no per-request cost).
+      (Source: AgentsPulse summary of Tracebit studies.)
 
 ## Rejected
 
-- Hack-back / counter-exploitation lures (ArtexPot style). Offensive and legally risky; out of scope.
+- Hack-back / counter-exploitation lures (ArtexPot style), including scripts that claim to shut an
+  attacking agent down remotely. Offensive and legally risky; out of scope.
 - Counting `.js.map` 404s as strikes: browsers with developer tools open request them.
