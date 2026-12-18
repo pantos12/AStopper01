@@ -11,11 +11,13 @@ One or two items are taken per automatic run, top first unless research says oth
       write fails (2026-12-18, second run).
 - [x] Refused request that claims to come from localhost counts as a strike (2026-12-18, second
       run; source: r/AusCyber live test, see RESEARCH.md).
+- [x] Bait credentials: a bait user name and per-visitor password in the decoys; submitting the
+      password anywhere flags the sender and names the first prober (2026-12-18, third run).
+- [x] Tool names without a separator, disguised or URL-encoded, and the agents' working folder in
+      a request path or query, count as strikes (2026-12-18, third run; source: Harness hunt).
 
 ## Open
 
-- [ ] Bait credentials: a decoy username/password pair that flags any visitor who later submits it
-      to a real login path.
 - [ ] Honey paths in robots.txt and a hidden HTML link, since agents read both. (2026-12-18: also
       `llms.txt` and the OpenAPI document, which agents fetch first; source r/AusCyber live test.
       Bait inside the real site is reported to work better than isolated decoys; source X post.)
@@ -53,6 +55,16 @@ One or two items are taken per automatic run, top first unless research says oth
       setting to avoid false positives.
 - [ ] Keep any future delay or "fake win" decoy static (no model calls, no per-request cost).
       (Source: AgentsPulse summary of Tracebit studies.)
+- [ ] Sensitive-route setting: let the owner list paths (user listing, export, admin API) where a
+      single refused request counts as a strike. (Source: Harness hunt, 2026-12-18.)
+- [ ] Burst-and-error signal: many different paths with a high share of 4xx answers from one
+      visitor in a minute as a strike. (Source: NCSC.) Needs in-memory counting to stay inside the
+      write budget.
+- [ ] Bait password follow-ups: the default bait user name is the same on every install (owner can
+      set `BAIT_USER`; could be derived from the secret instead); the 8-check cap means a body
+      padded with look-alike strings can hide a bait password; bodies of 8 KB or more are not read.
+- [ ] Plain decoy error pages: decoys and blocks already reveal little; review that no answer
+      hints at what was detected. (Source: NCSC, agents read every error.)
 
 ## Rejected
 

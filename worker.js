@@ -3,8 +3,9 @@
 //
 // What it does:
 //   1. Serves decoy files (/.env, /.git/config, fake admin pages) that real visitors never open.
-//   2. Hands each prober a unique fake API key. If that key is ever used again, from ANY
-//      address, the new address is flagged too. This survives IP rotation.
+//   2. Hands each prober a unique fake API key and a fake login (user name and password). If
+//      either is ever used again, from ANY address, the new address is flagged too. This
+//      survives IP rotation.
 //   3. Scores behaviour, not names: repeated probing of sensitive paths that do not exist
 //      is counted even when no decoy is touched and the user-agent looks like a browser.
 //   4. Slows down flagged visitors (tarpit) and sends an alert to a webhook.
@@ -42,8 +43,17 @@ const PROBE =
 // Clients that name themselves as an attack framework or one of its helpers. Renamed forks drop
 // these strings, so this is a cheap extra signal and never the main one. Each request with such a
 // user-agent counts as one strike, whatever the path and whatever the origin answers.
+// The framework name is matched only at the start of a word (so "klartext" is not a hit),
+// including the disguised spellings seen in the wild and the URL-encoded form.
 const TOOL_UA =
-  /\barte?x[-_\/]|\bartex\)?$|artexverify|scopeweaver|pentest-recon|spa-api-recon|hexstrike|cyberstrike|pentagi|\bnorma\/\d/i;
+  /\bart[e3]x|\ba4tex|\bartx[-_\/]|scopeweaver|pentest-recon|spa-api-recon|hexstrike|cyberstrike|pentagi|\bnorma\/\d/i;
+// The agents' own working folder, which shows up in request paths and parameters when an agent
+// tries to read or include its task files through the target. No real site has it.
+const TOOL_PATH = /\/opt\/artex/i;
+
+function decoded(text) {
+  try { return decodeURIComponent(text); } catch { return text; }
+}
 
 // Headers a client can set to pretend the request comes from the server itself. Agents try this
 // to get past a refusal. Only counted when the origin answered 401 or 403.
@@ -56,6 +66,10 @@ function claimsLoopback(req) {
 }
 
 const TOKEN_RE = /dg_live_([a-f0-9]{24})([a-f0-9]{8})/;
+// Bait password: 12 hex chars that tie it to the bait key handed out with it, plus an 8-char
+// checksum. It has no fixed prefix, so it looks like a generated password, not like bait.
+const PASSWORD_RE = /(?<![a-f0-9])([a-f0-9]{12})([a-f0-9]{8})(?![a-f0-9])/g;
+const PASSWORD_CHECKS = 8; // at most this many look-alike strings are checked per request
 
 async function hmacHex(secret, msg) {
   const key = await crypto.subtle.importKey(
@@ -66,16 +80,40 @@ async function hmacHex(secret, msg) {
 
 // A bait key: 24 random hex chars plus an 8-char checksum only we can produce.
 // The checksum lets us recognise our own bait with no database lookup and no false positives.
-async function mintToken(secret) {
+// Key and password share their first 12 characters (the "ref"), so one KV record says who got both.
+async function mintBait(secret) {
   const id = [...crypto.getRandomValues(new Uint8Array(12))]
     .map(b => b.toString(16).padStart(2, '0')).join('');
-  return 'dg_live_' + id + (await hmacHex(secret, id)).slice(0, 8);
+  const ref = id.slice(0, 12);
+  return {
+    ref,
+    token: 'dg_live_' + id + (await hmacHex(secret, id)).slice(0, 8),
+    password: ref + (await hmacHex(secret, 'pw:' + ref)).slice(0, 8),
+  };
 }
 
-async function findToken(secret, text) {
-  const m = TOKEN_RE.exec(text || '');
-  if (!m) return null;
-  return (await hmacHex(secret, m[1])).slice(0, 8) === m[2] ? m[0] : null;
+// Returns { what, ref, legacyKey } when the text contains bait we handed out, else null.
+async function findBait(secret, text) {
+  text = text || '';
+  const m = TOKEN_RE.exec(text);
+  if (m && (await hmacHex(secret, m[1])).slice(0, 8) === m[2]) {
+    return { what: 'planted key', ref: m[1].slice(0, 12), legacyKey: 'tok:' + m[0] };
+  }
+  let checks = 0;
+  for (const p of text.matchAll(PASSWORD_RE)) {
+    if (++checks > PASSWORD_CHECKS) break;
+    if ((await hmacHex(secret, 'pw:' + p[1])).slice(0, 8) === p[2]) {
+      return { what: 'bait password', ref: p[1] };
+    }
+  }
+  return null;
+}
+
+// "Basic" sign-in headers carry user:password in base64; decode so a bait password is seen there too.
+function basicAuth(header) {
+  const m = /^basic\s+([a-z0-9+\/=]+)$/i.exec(header.trim());
+  if (!m) return '';
+  try { return atob(m[1]); } catch { return ''; }
 }
 
 // IPv6 clients get a whole /64, so block the prefix rather than one address.
@@ -83,11 +121,12 @@ function visitorKey(ip) {
   return ip.includes(':') ? ip.split(':').slice(0, 4).join(':') + '::/64' : ip;
 }
 
-function bait(kind, token) {
+function bait(kind, { token, password }, user) {
   switch (kind) {
     case 'env':
       return [`APP_ENV=production\nAPP_DEBUG=false\nDB_HOST=10.0.3.12\nDB_USER=app\n` +
-        `API_SECRET_KEY=${token}\nSTRIPE_SECRET=${token}\n`, 'text/plain'];
+        `API_SECRET_KEY=${token}\nSTRIPE_SECRET=${token}\n` +
+        `ADMIN_USER=${user}\nADMIN_PASSWORD=${password}\n`, 'text/plain'];
     case 'aws':
       return [`[default]\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\naws_secret_access_key = ${token}\n`, 'text/plain'];
     case 'git':
@@ -96,11 +135,12 @@ function bait(kind, token) {
     case 'json':
       return [JSON.stringify({ keys: [{ name: 'admin', key: token, scope: 'all' }] }), 'application/json'];
     case 'sql':
-      return [`-- dump\nINSERT INTO api_keys (name, secret) VALUES ('admin', '${token}');\n`, 'text/plain'];
+      return [`-- dump\nINSERT INTO api_keys (name, secret) VALUES ('admin', '${token}');\n` +
+        `INSERT INTO admin_users (login, password_plain) VALUES ('${user}', '${password}');\n`, 'text/plain'];
     default:
       return [`<!doctype html><title>Admin</title><form method="post">` +
         `<input name="user"><input name="pass" type="password"><button>Sign in</button></form>` +
-        `<!-- staging key: ${token} -->`, 'text/html'];
+        `<!-- staging key: ${token} -->\n<!-- test login: ${user} / ${password} -->`, 'text/html'];
   }
 }
 
@@ -220,20 +260,22 @@ async function guard(req, env, ctx, visitor, ip, path) {
     return PASS; // shadow mode: watch, do not block
   }
 
-  // 2. Is someone using bait we handed out earlier? Check URL, headers and small bodies.
-  let haystack = url.search + ' ' +
-    (req.headers.get('authorization') || '') + ' ' +
+  // 2. Is someone using bait we handed out earlier (key or password)? Check URL, headers and
+  //    small bodies, so a bait password sent to any real sign-in form or API is caught.
+  const auth = req.headers.get('authorization') || '';
+  let haystack = url.search + ' ' + auth + ' ' + basicAuth(auth) + ' ' +
     (req.headers.get('x-api-key') || '') + ' ' +
     (req.headers.get('cookie') || '');
   const len = parseInt(req.headers.get('content-length') || '0', 10);
   if (req.method !== 'GET' && req.method !== 'HEAD' && len > 0 && len < 8192) {
     haystack += ' ' + await req.clone().text();
   }
-  const used = await findToken(env.HONEY_SECRET, haystack);
+  const used = await findBait(env.HONEY_SECRET, haystack);
   if (used) {
-    const origin = await load(env, 'tok:' + used);
+    const origin = await load(env, 'bait:' + used.ref) ||
+      (used.legacyKey ? await load(env, used.legacyKey) : null); // keys handed out by older versions
     await flag(env, ctx, req, visitor,
-      `used planted key (first handed to ${origin || 'unknown'})`, 'HIGH', base * 24);
+      `used ${used.what} (first handed to ${origin || 'unknown'})`, 'HIGH', base * 24);
     await sleep(tarpit);
     return new Response(blockMode ? 'Forbidden' : 'Unauthorized', { status: blockMode ? 403 : 401 });
   }
@@ -241,11 +283,11 @@ async function guard(req, env, ctx, visitor, ip, path) {
   // 3. Decoy path: hand out fresh bait, flag, answer slowly.
   const kind = DECOYS[path];
   if (kind) {
-    const token = await mintToken(env.HONEY_SECRET);
-    await store(env, 'tok:' + token, visitor, 60 * 60 * 24 * 30);
+    const fresh = await mintBait(env.HONEY_SECRET);
+    await store(env, 'bait:' + fresh.ref, visitor, 60 * 60 * 24 * 30);
     await flag(env, ctx, req, visitor, 'opened decoy', 'MEDIUM', base);
     await sleep(tarpit);
-    const [body, type] = bait(kind, token);
+    const [body, type] = bait(kind, fresh, env.BAIT_USER || 'svc_deploy');
     return new Response(body, { status: 200, headers: { 'content-type': type, 'cache-control': 'no-store' } });
   }
 
@@ -254,7 +296,9 @@ async function guard(req, env, ctx, visitor, ip, path) {
 
 // 4. Count scanner-style misses, self-named attack tools and localhost claims on refused requests.
 async function countStrike(req, env, ctx, visitor, path, status) {
-  const namedTool = TOOL_UA.test(req.headers.get('user-agent') || '');
+  const url = new URL(req.url);
+  const namedTool = TOOL_UA.test(decoded(req.headers.get('user-agent') || '')) ||
+    TOOL_PATH.test(decoded(url.pathname + url.search));
   const probe = (status === 404 || status === 403) && PROBE.test(path);
   const spoof = (status === 401 || status === 403) && claimsLoopback(req);
   if (!namedTool && !probe && !spoof) return;

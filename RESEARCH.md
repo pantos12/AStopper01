@@ -91,3 +91,50 @@ What changed because of it:
 - **Localhost claim as a strike**: a request the origin answers with 401 or 403 that carries a
   loopback address in a client-source header counts as one strike.
 - Tests: 23 -> 40, all passing.
+
+## 2026-12-18 (third run, 10:55 UTC)
+
+What was new since the second entry (five hours earlier; 6 lookups, mostly older write-ups not
+read before):
+
+- **Self-naming is wider than the list in the Worker.** Harness hunted a month of customer API
+  traffic and found clients naming themselves with the framework name directly followed by letters
+  (a "bot" or "probe" suffix), disguised spellings with a digit swapped in, and the URL-encoded
+  form. They match the name only at the start of a word, because a plain substring search hits
+  ordinary words and shop names. They also saw the agents' own task folder appear inside request
+  paths. Their caveat stands here too: anyone can type any name, so it is a lead, not proof.
+  [Harness](https://www.harness.io/blog/an-artex-threat-hunt-across-customer-api-traffic)
+- **Three quiet requests can matter more than a burst.** In the same hunt, three refused requests
+  to a user-listing endpoint were the most interesting finding and would be missed by counting
+  volume. Sensitive-route awareness is a later idea (backlog).
+- **UK NCSC guidance** (updated 3 Dec) describes agent traffic as bursts with short pauses, a wide
+  spread of endpoints and parameters including nonsense variants, and raised error rates; says IP
+  blocking is weak because agents rotate proxies; says agents read every error message, so errors
+  should give nothing away; and recommends honeytokens, tripwires, tarpits and fake successes to
+  use up an agent's attempt budget.
+  [NCSC](https://www.ncsc.gov.uk/blogs/familiar-weaknesses-exploited-faster-defending-against-agentic-cyber-attacks)
+- **Scale** (search snippet only, article not read): Trellix cites Shadowserver counting about
+  4,200 exposed framework instances on 23 Nov and over 10,000 honeypot events from 80-plus
+  fingerprinted addresses in two weeks.
+  [Trellix](https://www.trellix.com/blogs/research/artex-and-the-rise-of-agentic-ai-exploitation-frameworks/)
+- **Unique decoys** (search snippet only): ThreatDefence's guide cites two papers, one where
+  planted fake secrets were reported as real by ARTEX in a quarter of tasks, one where a prompt
+  change let an AI tester spot well-known honeypot products almost every time. Same lesson as the
+  CSA note: bait must not look like a known product.
+  [ThreatDefence](https://threatdefence.com/article/agentic-ai-attack-protection-exposure-decoys-detection)
+- X search for the last three days and a Reddit search for the last week returned nothing.
+
+What changed because of it:
+
+- **Bait credentials** (backlog item 3): every decoy `.env`, SQL dump and fake login page now also
+  carries a user name and a per-visitor password. The password is recognised by a checksum, like
+  the bait key, and has no fixed prefix. Sending it anywhere the Worker can read (form or JSON body
+  under 8 KB, query string, Basic sign-in header), with any user name, flags the sender for 24x the
+  normal block time and names the visitor who first received it. Key and password share one KV
+  record, so a decoy hit still costs two writes. Choices made: default user name `svc_deploy`
+  (`BAIT_USER` var added to wrangler.toml); at most 8 look-alike strings are checked per request.
+- **Wider tool-name match**: the framework name at the start of a word with any suffix, two
+  disguised spellings and the URL-encoded form now count; a request path or query naming the
+  agents' working folder is a strike whatever the origin answers.
+- README: removed a duplicated fail-open line.
+- Tests: 40 -> 57, all passing.

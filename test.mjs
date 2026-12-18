@@ -98,6 +98,60 @@ ok('ordinary proxy headers on a refused request do not flag', (await call(env, '
 for (let i = 0; i < 4; i++) await call(env, '/pricing', '10.1.1.4', { headers: { 'x-forwarded-for': '127.0.0.1' } });
 ok('localhost claim on a page that is served anyway does not flag', (await call(env, '/', '10.1.1.4')).status === 200);
 
+// Bait login: a user name and password planted next to the bait key
+env = mk('block');
+r = await call(env, '/.env', '12.0.0.1');
+const envBait = await r.text();
+const pw = /ADMIN_PASSWORD=([a-f0-9]{20})\n/.exec(envBait)?.[1];
+ok('decoy .env carries a bait user name and password', !!pw && envBait.includes('ADMIN_USER=svc_deploy'));
+ok('one KV record covers key and password', env.puts === 2 && env.store.get('bait:' + pw.slice(0, 12)) === '12.0.0.1');
+const form = 'username=svc_deploy&password=' + pw;
+r = await call(env, '/login', '12.0.0.2', { method: 'POST', body: form, headers: { 'content-length': String(form.length) } });
+ok('bait password posted to a real login from a NEW address is caught', r.status === 403);
+ok('bait password use is attributed to the first prober', /bait password.*12\.0\.0\.1/.test(JSON.parse(env.store.get('block:12.0.0.2')).reason));
+const json = JSON.stringify({ email: 'admin@site.test', password: pw });
+r = await call(env, '/api/session', '12.0.0.3', { method: 'POST', body: json, headers: { 'content-length': String(json.length), 'content-type': 'application/json' } });
+ok('bait password with a different user name, as JSON, is caught', r.status === 403);
+r = await call(env, '/pricing', '12.0.0.4', { headers: { authorization: 'Basic ' + btoa('svc_deploy:' + pw) } });
+ok('bait password in a Basic sign-in header is caught', r.status === 403);
+const wrong = pw.slice(0, 12) + (pw.endsWith('0') ? '1' : '0').repeat(8);
+const noise = 'password=' + wrong + '&trace=' + 'ab12'.repeat(5) + '&sha=' + 'c'.repeat(40) + '&id=' + 'd'.repeat(32);
+r = await call(env, '/login', '12.0.0.5', { method: 'POST', body: noise, headers: { 'content-length': String(noise.length) } });
+ok('forged or look-alike passwords and ordinary hex ids are ignored', r.status === 404 && (await call(env, '/', '12.0.0.5')).status === 200);
+r = await call(env, '/login', '12.0.0.6', { method: 'POST', body: 'password=hunter2', headers: { 'content-length': '16', authorization: 'Basic !!notbase64' } });
+ok('ordinary failed login and a malformed sign-in header are left alone', r.status === 404 && (await call(env, '/', '12.0.0.6')).status === 200);
+const many = Array.from({ length: 30 }, (_, i) => 'k' + i + '=' + String(i).padStart(2, '0').repeat(10)).join('&');
+r = await call(env, '/search', '12.0.0.7', { method: 'POST', body: many, headers: { 'content-length': String(many.length) } });
+ok('a body full of look-alike strings is passed on, not an error', r.status === 404);
+r = await call(env, '/admin/login', '12.0.1.1');
+ok('decoy login page carries the bait login too', /test login: svc_deploy \/ [a-f0-9]{20}/.test(await r.text()));
+env.BAIT_USER = 'ops-admin';
+r = await call(env, '/backup.sql', '12.0.1.2');
+ok('bait user name is configurable', (await r.text()).includes("'ops-admin'"));
+env = mk('block');
+env.store.set('tok:' + token, '2.2.2.2');
+r = await call(env, '/pricing', '12.0.2.1', { headers: { 'x-api-key': token } });
+ok('keys handed out by an older version are still caught and attributed', r.status === 403 && JSON.parse(env.store.get('block:12.0.2.1')).reason.includes('2.2.2.2'));
+env = mk('shadow');
+r = await call(env, '/.env', '12.0.3.1');
+const shadowPw = /ADMIN_PASSWORD=([a-f0-9]{20})/.exec(await r.text())[1];
+r = await call(env, '/login', '12.0.3.2', { method: 'POST', body: 'p=' + shadowPw, headers: { 'content-length': '22' } });
+ok('shadow mode records bait password use without a 403', r.status === 401 && env.store.has('block:12.0.3.2'));
+
+// Wider tool-name matching and the agents' own working folder in a request
+env = mk('block');
+for (const ua of ['artexbot/1.0', 'Mozilla/5.0 (compatible; art3x-probe)', 'a4tex%2Dverify'])
+  await call(env, '/pricing', '13.0.0.1', { headers: { 'user-agent': ua } });
+ok('tool names without a separator, disguised or URL-encoded count', (await call(env, '/', '13.0.0.1')).status === 403);
+for (const ua of ['Klartext-Reader/2.0', 'Smartext/1.1 (cartex; partexpo)', 'Mozilla/5.0 100%'])
+  for (let i = 0; i < 3; i++) await call(env, '/pricing', '13.0.0.2', { headers: { 'user-agent': ua } });
+ok('words that merely contain the tool name are not hits', (await call(env, '/', '13.0.0.2')).status === 200);
+for (const p of ['/download?file=/opt/artex/task.json', '/pricing?next=%2Fopt%2Fartex%2Fnotes', '/static/..%2f..%2fopt/ARTEX/x'])
+  await call(env, p, '13.0.0.3');
+ok("requests naming the agents' working folder count as strikes", (await call(env, '/', '13.0.0.3')).status === 403);
+for (let i = 0; i < 4; i++) await call(env, '/pricing?file=/opt/app/readme&q=artexhibition', '13.0.0.4');
+ok('ordinary /opt paths and look-alike words in a URL do not flag', (await call(env, '/', '13.0.0.4')).status === 200);
+
 // KV write budget. The clock is pinned so the per-minute and per-day counters start from zero.
 const realNow = Date.now;
 let clock = Date.UTC(2031, 0, 1, 12, 0, 0);
@@ -110,7 +164,7 @@ ok('over budget, a prober is still blocked from memory', (await call(env, '/pric
 r = await call(env, '/.env', '11.0.1.1');
 const memToken = /dg_live_[a-f0-9]{32}/.exec(await r.text())?.[0];
 r = await call(env, '/pricing', '11.0.1.2', { headers: { 'x-api-key': memToken } });
-ok('over budget, a planted key is still caught and attributed', r.status === 403 && !env.store.has('tok:' + memToken));
+ok('over budget, a planted key is still caught and attributed', r.status === 403 && !env.store.has('bait:' + memToken.slice(8, 20)));
 for (const p of ['/.svn/entries', '/db.sql', '/phpmyadmin']) await call(env, p, '11.0.1.3');
 ok('over budget, strikes are still counted', (await call(env, '/', '11.0.1.3')).status === 403);
 ok('over budget, ordinary visitors are unaffected', (await call(env, '/pricing', '11.0.1.4')).status === 200);
