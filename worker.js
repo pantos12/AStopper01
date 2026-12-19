@@ -20,6 +20,9 @@
 //      set of headers it sends and its TLS settings. Strikes add up across addresses that share
 //      all of these, and after a flag one more strike from a matching client flags it at once.
 //
+//  10. Writes every log line as one JSON object with the same "app" and "event" fields, and once
+//      a day sends a short summary of the visitors it flagged to the alert webhook.
+//
 // Bindings: GUARD (KV namespace). Secret: HONEY_SECRET. Vars: see wrangler.toml.
 
 const enc = new TextEncoder();
@@ -63,6 +66,13 @@ const TOOL_UA =
 // The agents' own working folder, which shows up in request paths and parameters when an agent
 // tries to read or include its task files through the target. No real site has it.
 const TOOL_PATH = /\/opt\/artex/i;
+
+// The frameworks name what they create (accounts, files, resources, sub-agents) "artex" or
+// "artx", then a number, then a role: artex-i8831-verify, artx-8478-check, artx26554-capture.
+// These are defaults an operator can change, so again an extra signal only. In a user-agent it
+// always counts; in a URL only when the site answered with an error, because a shop may really
+// sell a product called "Artex 2000".
+const TOOL_NAME = /(?<![a-z0-9])arte?x[-_]?i?\d{2,}[-_a-z]/i;
 
 // Addresses of cloud metadata services, in the plain and the disguised spellings agents try when
 // they hope the site will fetch a URL for them. A visitor has no reason to put one in a URL.
@@ -325,22 +335,24 @@ function hasBudget(env, share) {
   return spent.inMinute < perMinute * share && spent.inDay < perDay * share;
 }
 
-async function store(env, key, value, seconds, share = 1) {
+async function store(env, key, value, seconds, share = 1, metadata) {
   if (hasBudget(env, share)) {
     spent.inMinute++;
     spent.inDay++;
     try {
-      await env.GUARD.put(key, value, { expirationTtl: seconds });
+      const options = { expirationTtl: seconds };
+      if (metadata) options.metadata = metadata;
+      await env.GUARD.put(key, value, options);
       return;
     } catch (err) {
       logError('kv write, kept in memory', err);
     }
   } else if (spent.warnedMinute !== spent.minute) {
     spent.warnedMinute = spent.minute;
-    console.log(JSON.stringify({
-      time: new Date().toISOString(), severity: 'WARN', reason: 'KV write budget reached, counting in memory',
+    log({
+      event: 'budget', severity: 'WARN', reason: 'KV write budget reached, counting in memory',
       writesThisMinute: spent.inMinute, writesToday: spent.inDay,
-    }));
+    });
   }
   memoryPut(key, value, seconds);
 }
@@ -351,11 +363,18 @@ async function load(env, key) {
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-async function alertOut(env, ctx, event) {
-  console.log(JSON.stringify(event));
+// ---- Logs ------------------------------------------------------------------------------------
+// Every line the Worker logs is one JSON object that starts with the same three fields, so a log
+// tool can pick the lines out with one filter: app ("astopper01"), event ("flag", "summary",
+// "budget" or "error") and time. Returns the object that was logged.
+function log(fields) {
+  const line = { app: 'astopper01', event: fields.event, time: new Date().toISOString(), ...fields };
+  console.log(JSON.stringify(line));
+  return line;
+}
+
+function toWebhook(env, ctx, text, event) {
   if (!env.ALERT_WEBHOOK) return;
-  const text = `AStopper01 [${event.severity}] ${event.reason}: ${event.visitor} ` +
-    `${event.method} ${event.path} (ASN ${event.asn}, ${event.country}) mode=${event.mode}`;
   ctx.waitUntil(fetch(env.ALERT_WEBHOOK, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -363,10 +382,74 @@ async function alertOut(env, ctx, event) {
   }).catch(() => {}));
 }
 
+function alertOut(env, ctx, event) {
+  toWebhook(env, ctx, `AStopper01 [${event.severity}] ${event.reason}: ${event.visitor} ` +
+    `${event.method} ${event.path} (ASN ${event.asn}, ${event.country}) mode=${event.mode}`, event);
+}
+
+// ---- Daily summary ---------------------------------------------------------------------------
+// A flag record disappears when the block ends, so a day's flags could not be counted afterwards.
+// Each flag therefore also leaves a small marker that lives two days: "seen:<day>:<visitor>",
+// with what kind of flag it was, the severity, network and country as KV metadata. Once a day the
+// scheduled handler lists yesterday's markers (a list returns the metadata, so no marker is read
+// one by one) and sends the totals to the log and the alert webhook.
+// The marker is one more KV write per flag. It is the first write to be dropped when the write
+// budget runs low, and a flag kept in memory leaves none, so on a very busy day the summary
+// counts too few. DAILY_SUMMARY = "off" stops both the markers and the summary.
+const SUMMARY_PAGES = 5; // at most 5,000 markers are counted
+
+const summaryOn = env => (env.DAILY_SUMMARY || 'on').toLowerCase() !== 'off';
+const dayOf = ms => new Date(ms).toISOString().slice(0, 10);
+
+function flagKind(reason) {
+  if (reason.startsWith('used ')) return 'bait used';
+  if (reason.startsWith('opened decoy')) return 'decoy opened';
+  if (/same network|several addresses/.test(reason)) return 'linked to an earlier client';
+  return 'strikes';
+}
+
+function top(counts, n) {
+  return Object.entries(counts).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, n);
+}
+
+async function dailySummary(env, day) {
+  const bySeverity = {}, byKind = {}, byNetwork = {}, byCountry = {};
+  let flagged = 0, cursor, complete = false;
+  for (let page = 0; page < SUMMARY_PAGES && !complete; page++) {
+    const res = await env.GUARD.list({ prefix: `seen:${day}:`, cursor });
+    for (const key of res.keys) {
+      const m = key.metadata || {};
+      flagged++;
+      const add = (counts, name) => { counts[name || 'n/a'] = (counts[name || 'n/a'] || 0) + 1; };
+      add(bySeverity, m.s);
+      add(byKind, m.k);
+      add(byNetwork, m.a == null ? null : 'AS' + m.a);
+      add(byCountry, m.c);
+    }
+    complete = res.list_complete !== false;
+    cursor = res.cursor;
+  }
+  return {
+    event: 'summary', severity: 'INFO', reason: 'daily summary', day, flagged, complete,
+    bySeverity, byKind, topNetworks: top(byNetwork, 5), topCountries: top(byCountry, 5),
+    mode: env.MODE || 'shadow',
+  };
+}
+
+// Wording: flags are "suspicious automation". The Worker cannot know who or what is behind it.
+function summaryText(s) {
+  const list = pairs => pairs.map(([name, n]) => `${name} ${n}`).join(', ');
+  if (!s.flagged) return `AStopper01 daily summary for ${s.day}: no visitor flagged. mode=${s.mode}`;
+  return `AStopper01 daily summary for ${s.day}: ${s.flagged}${s.complete ? '' : ' or more'} ` +
+    `visitor${s.flagged === 1 ? '' : 's'} flagged as suspicious automation ` +
+    `(${list(top(s.bySeverity, 5))}). By kind: ${list(top(s.byKind, 5))}. ` +
+    `Top networks: ${list(s.topNetworks)}. Top countries: ${list(s.topCountries)}. mode=${s.mode}`;
+}
+
 async function flag(env, ctx, req, visitor, reason, severity, seconds) {
   const url = new URL(req.url);
   const event = {
-    time: new Date().toISOString(), visitor, reason, severity,
+    app: 'astopper01', event: 'flag', time: new Date().toISOString(), visitor, reason, severity,
     method: req.method, path: url.pathname,
     ua: (req.headers.get('user-agent') || '').slice(0, 200),
     asn: req.cf?.asn ?? 'n/a', country: req.cf?.country ?? 'n/a',
@@ -377,17 +460,22 @@ async function flag(env, ctx, req, visitor, reason, severity, seconds) {
   await store(env, 'block:' + visitor, JSON.stringify(event), seconds);
   // Remember the client, so a strike from the same client at a new address flags at once.
   if (fp) await store(env, 'fp:' + fp, visitor, seconds, 0.5);
-  await alertOut(env, ctx, event);
+  if (summaryOn(env)) {
+    await store(env, `seen:${event.time.slice(0, 10)}:${visitor}`, '1', 60 * 60 * 48, 0.5,
+      { k: flagKind(reason), s: severity, a: req.cf?.asn ?? null, c: req.cf?.country ?? null });
+  }
+  console.log(JSON.stringify(event));
+  alertOut(env, ctx, event);
 }
 
 const PASS = 'pass';             // send to the origin, do not count strikes
 const PASS_AND_COUNT = 'count';  // send to the origin, then count scanner-style misses
 
 function logError(where, err) {
-  console.log(JSON.stringify({
-    time: new Date().toISOString(), severity: 'ERROR', reason: 'guard failed open', where,
+  log({
+    event: 'error', severity: 'ERROR', reason: 'guard failed open', where,
     error: String(err && err.message || err).slice(0, 200),
-  }));
+  });
 }
 
 // Decides what to do before the origin is contacted. Returns a Response to answer directly,
@@ -452,7 +540,9 @@ async function guard(req, env, ctx, visitor, ip, path) {
 async function countStrike(req, env, ctx, visitor, path, status) {
   const url = new URL(req.url);
   const target = decoded(url.pathname + url.search);
-  const namedTool = TOOL_UA.test(decoded(req.headers.get('user-agent') || '')) || TOOL_PATH.test(target);
+  const ua = decoded(req.headers.get('user-agent') || '');
+  const namedTool = TOOL_UA.test(ua) || TOOL_NAME.test(ua) || TOOL_PATH.test(target) ||
+    (status >= 400 && status < 500 && TOOL_NAME.test(target));
   const metadata = METADATA_ADDR.test(target);
   const probe = (status === 404 || status === 403) && PROBE.test(path);
   const spoof = (status === 401 || status === 403) && claimsLoopback(req);
@@ -520,6 +610,18 @@ export default {
     } catch (err) {
       logError('hints', err);
       return res;
+    }
+  },
+
+  // Runs on the cron trigger in wrangler.toml, shortly after midnight UTC, and reports the day
+  // that has just ended. A failure here is logged and touches nothing else.
+  async scheduled(event, env, ctx) {
+    if (!summaryOn(env)) return;
+    try {
+      const summary = log(await dailySummary(env, dayOf((event.scheduledTime || Date.now()) - 86400000)));
+      toWebhook(env, ctx, summaryText(summary), summary);
+    } catch (err) {
+      logError('summary', err);
     }
   },
 };

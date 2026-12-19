@@ -5,7 +5,23 @@ const mk = (mode) => {
   const env = {
     MODE: mode, HONEY_SECRET: 'test-secret', TARPIT_MS: '0', BLOCK_SECONDS: '3600', STRIKE_LIMIT: '3',
     ALLOW_IPS: '9.9.9.9', KV_WRITES_PER_MINUTE: '100000', KV_WRITES_PER_DAY: '100000',
-    GUARD: { get: async k => store.get(k) ?? null, put: async (k, v) => { env.puts++; store.set(k, v); } },
+    // The daily-summary marker is one more write per flag; it is off here so the older tests keep
+    // counting only the writes they are about, and switched on in the summary tests.
+    DAILY_SUMMARY: 'off',
+    GUARD: {
+      get: async k => store.get(k) ?? null,
+      put: async (k, v, o) => { env.puts++; store.set(k, v); if (o && o.metadata) env.meta.set(k, o.metadata); },
+      // Like Workers KV: sorted keys, pages of `pageSize`, the cursor is the next index.
+      list: async ({ prefix, cursor }) => {
+        env.lists++;
+        const names = [...store.keys()].filter(k => k.startsWith(prefix)).sort();
+        const from = parseInt(cursor || '0', 10);
+        const keys = names.slice(from, from + env.pageSize).map(name => ({ name, metadata: env.meta.get(name) }));
+        const done = from + env.pageSize >= names.length;
+        return { keys, list_complete: done, cursor: done ? undefined : String(from + env.pageSize) };
+      },
+    },
+    meta: new Map(), lists: 0, pageSize: 1000,
     puts: 0,
     store,
   };
@@ -27,7 +43,8 @@ const call = (env, path, ip, init = {}) => worker.fetch(
 
 let fail = 0;
 const ok = (name, cond) => { console.log((cond ? 'PASS ' : 'FAIL ') + name); if (!cond) fail++; };
-console.log = ((orig) => (...a) => { if (!String(a[0]).startsWith('{')) orig(...a); })(console.log);
+const logged = [];
+console.log = ((orig) => (...a) => { if (String(a[0]).startsWith('{')) logged.push(JSON.parse(a[0])); else orig(...a); })(console.log);
 
 // Block mode
 let env = mk('block');
@@ -452,5 +469,130 @@ ok('Git branch decoy still answers when KV writes fail', r.status === 200 && /^[
 env = mk('block');
 delete env.HONEY_SECRET;
 ok('missing secret: Git decoy path falls through to origin, no 500', (await call(env, '/.git/packed-refs', '34.0.4.1')).status === 404);
+
+// The frameworks' default names for what they create: "artex" or "artx", a number, a role
+env = mk('block');
+for (const n of [1, 2, 3]) await call(env, '/pricing', '35.0.0.1', { headers: { 'user-agent': 'artx26554-capture' } });
+ok('user-agent in the "artx<number>-role" form counts as a self-named tool', (await call(env, '/', '35.0.0.1')).status === 403);
+for (const p of ['/api/users/artex-i8831-verify', '/files/artx-8478-check.txt', '/api/keys?name=artex_i7774_apiprobe']) await call(env, p, '35.0.0.2');
+ok('three missed URLs carrying the default naming flag a visitor', (await call(env, '/', '35.0.0.2')).status === 403);
+ok('the reason names a self-named tool', JSON.parse(env.store.get('block:35.0.0.2')).reason.includes('self-named attack tool'));
+originOverride = p => p.startsWith('/shop/') ? new Response('ok', { status: 200 }) : null;
+for (const p of ['/shop/artex-2000-paint', '/shop/artex-2000-primer', '/shop/artex-3000-filler', '/shop/artex-4000-sealer']) await call(env, p, '35.0.0.3');
+originOverride = null;
+ok('a real page with such a name (a shop selling "Artex 2000") is not a strike', (await call(env, '/', '35.0.0.3')).status === 200);
+for (const p of ['/cartex-2000-x', '/artexhibition-2026', '/artex-news', '/smartx-12-a']) await call(env, p, '35.0.0.4');
+ok('look-alike words on missing pages are not strikes', (await call(env, '/', '35.0.0.4')).status === 200);
+await call(env, '/api/users/artex-i8831-verify', '35.0.0.5');
+await call(env, '/api/users/artex-i8831-verify', '35.0.0.5');
+ok('two such requests stay under the limit', (await call(env, '/', '35.0.0.5')).status === 200);
+
+// Structured logs: one JSON object per line with the same leading fields
+env = mk('block');
+logged.length = 0;
+await call(env, '/.env', '36.0.0.1');
+let line = logged.find(l => l.event === 'flag');
+ok('a flag is logged with app, event and time first',
+  !!line && Object.keys(line).slice(0, 3).join() === 'app,event,time' && line.app === 'astopper01');
+ok('the flag line keeps visitor, reason, severity and mode', line.visitor === '36.0.0.1' && line.reason === 'opened decoy' && line.severity === 'MEDIUM' && line.mode === 'block');
+env = mk('block');
+env.GUARD.get = async () => { throw new Error('KV down'); };
+logged.length = 0;
+await call(env, '/pricing', '36.0.0.2');
+line = logged.find(l => l.event === 'error');
+ok('a fail-open error is logged in the same shape', !!line && line.app === 'astopper01' && line.severity === 'ERROR' && !Number.isNaN(Date.parse(line.time)));
+env = mk('block');
+env.KV_WRITES_PER_MINUTE = '1';
+logged.length = 0;
+await call(env, '/.env', '36.0.0.3');
+ok('the write-budget warning is logged in the same shape', logged.some(l => l.event === 'budget' && l.app === 'astopper01' && l.severity === 'WARN'));
+ok('no log line carries the secret or a bait value', !logged.some(l => /test-secret|dg_live_/.test(JSON.stringify(l))));
+
+// Daily summary
+const hooks = [];
+const withHook = async (fn) => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async (req, init) => {
+    if (String(req.url || req).startsWith('https://hook.test')) { hooks.push(JSON.parse(init.body)); return new Response('ok'); }
+    return real(req, init);
+  };
+  try { return await fn(); } finally { globalThis.fetch = real; }
+};
+const today = new Date().toISOString().slice(0, 10);
+const tomorrow = { scheduledTime: Date.now() + 86400000 }; // the run that reports on today
+env = mk('shadow');
+env.DAILY_SUMMARY = 'on';
+env.IDENTITY = 'off';
+env.ALERT_WEBHOOK = 'https://hook.test/x';
+env.puts = 0;
+await callCf(env, '/.git/HEAD', '37.0.0.1', { asn: 64500, country: 'NL' });
+ok('a flag leaves one day marker: one more KV write', env.puts === 2 && env.store.has(`seen:${today}:37.0.0.1`));
+ok('the marker holds kind, severity, network and country, and no address beyond its key',
+  JSON.stringify(env.meta.get(`seen:${today}:37.0.0.1`)) === JSON.stringify({ k: 'decoy opened', s: 'MEDIUM', a: 64500, c: 'NL' }));
+r = await callCf(env, '/.env', '37.0.0.2', { asn: 64500, country: 'NL' });
+const key2 = /dg_live_[a-f0-9]{32}/.exec(await r.text())[0];
+await callCf(env, '/pricing', '37.0.0.3', { asn: 64501, country: 'DE' }, { 'x-api-key': key2 });
+for (const p of ['/.svn/entries', '/db.sql', '/phpmyadmin']) await callCf(env, p, '37.0.0.4', { asn: 64502, country: 'US' });
+env.store.set('seen:2000-01-01:9.9.9.1', '1'); // another day: must not be counted
+hooks.length = 0; logged.length = 0;
+const putsBefore = env.puts;
+await withHook(() => worker.scheduled(tomorrow, env, ctx));
+let sum = logged.find(l => l.event === 'summary');
+ok('summary counts the day\'s flagged visitors', !!sum && sum.day === today && sum.flagged === 4 && sum.complete === true);
+ok('summary splits by severity', sum.bySeverity.MEDIUM === 3 && sum.bySeverity.HIGH === 1);
+ok('summary splits by kind', sum.byKind['decoy opened'] === 2 && sum.byKind['bait used'] === 1 && sum.byKind.strikes === 1);
+ok('summary lists the top networks and countries, biggest first',
+  JSON.stringify(sum.topNetworks[0]) === '["AS64500",2]' && JSON.stringify(sum.topCountries[0]) === '["NL",2]');
+ok('summary goes to the webhook once, as text plus the same fields', hooks.length === 1 && hooks[0].flagged === 4 &&
+  hooks[0].text.includes(`daily summary for ${today}: 4 visitors flagged as suspicious automation`));
+ok('summary text never says "AI"', !/\bAI\b/.test(hooks[0].text));
+ok('summary text names no visitor address', !/37\.0\.0\./.test(JSON.stringify(hooks[0])));
+ok('summary costs one list and no KV write', env.lists === 1 && env.puts === putsBefore);
+env.pageSize = 3;
+env.lists = 0; logged.length = 0;
+await withHook(() => worker.scheduled(tomorrow, env, ctx));
+ok('summary follows the list cursor over several pages', logged.find(l => l.event === 'summary').flagged === 4 && env.lists === 2);
+env.pageSize = 1000;
+for (let i = 0; i < 5200; i++) env.store.set(`seen:${today}:10.${i >> 8}.${i & 255}.1`, '1');
+logged.length = 0; hooks.length = 0;
+await withHook(() => worker.scheduled(tomorrow, env, ctx));
+sum = logged.find(l => l.event === 'summary');
+ok('summary stops after 5,000 markers and says the count is a minimum',
+  sum.flagged === 5000 && sum.complete === false && hooks[0].text.includes('5000 or more visitors'));
+hooks.length = 0; logged.length = 0;
+await withHook(() => worker.scheduled({ scheduledTime: Date.parse('2001-01-02T00:10:00Z') }, env, ctx));
+ok('a day with no flags gives a short "no visitor flagged" summary', hooks.length === 1 && hooks[0].flagged === 0 &&
+  hooks[0].day === '2001-01-01' && hooks[0].text.includes('no visitor flagged'));
+env = mk('shadow');
+env.DAILY_SUMMARY = 'on';
+logged.length = 0; hooks.length = 0;
+await withHook(() => worker.scheduled(tomorrow, env, ctx));
+ok('without a webhook the summary is logged only', logged.some(l => l.event === 'summary') && hooks.length === 0);
+env = mk('shadow'); // DAILY_SUMMARY is "off" here
+env.ALERT_WEBHOOK = 'https://hook.test/x';
+env.puts = 0; hooks.length = 0; logged.length = 0;
+await withHook(async () => { await call(env, '/.git/HEAD', '37.0.1.1'); await worker.scheduled(tomorrow, env, ctx); });
+ok('DAILY_SUMMARY off: no marker written, no summary sent',
+  env.puts === 1 && ![...env.store.keys()].some(k => k.startsWith('seen:')) && !logged.some(l => l.event === 'summary') && hooks.length === 1);
+env = mk('block');
+env.DAILY_SUMMARY = 'on';
+env.GUARD.list = async () => { throw new Error('KV down'); };
+logged.length = 0;
+let threw = false;
+try { await worker.scheduled(tomorrow, env, ctx); } catch { threw = true; }
+ok('summary fails quietly when KV is down', !threw && logged.some(l => l.event === 'error' && l.where === 'summary'));
+env = mk('block');
+env.DAILY_SUMMARY = 'on';
+env.KV_WRITES_PER_MINUTE = '2'; // marker writes stop at half the budget
+Date.now = () => realNow() + 7 * 60000; // a minute in which nothing has been written yet
+r = await call(env, '/.git/HEAD', '37.0.2.1');
+Date.now = realNow;
+ok('low write budget: the flag is stored, the marker is the write that is dropped',
+  r.status === 200 && env.store.has('block:37.0.2.1') && !env.store.has(`seen:${today}:37.0.2.1`));
+ok('and the visitor is still blocked', (await call(env, '/pricing', '37.0.2.1')).status === 403);
+env = mk('block');
+env.DAILY_SUMMARY = 'on';
+env.GUARD.put = async () => { throw new Error('kv down'); };
+ok('marker write failure does not break the decoy answer', (await call(env, '/.git/HEAD', '37.0.3.1')).status === 200);
 
 process.exit(fail ? 1 : 0);

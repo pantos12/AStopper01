@@ -343,3 +343,57 @@ What changed because of it:
     sees only the first decoy it opens.
 - **README:** a flag does not end a session or token the visitor already has; revoke after a flag.
 - Tests: 117 -> 135, all passing.
+
+## 2026-12-19 (eighth run, 10:55 UTC)
+
+What was new since the seventh entry (five hours earlier; 6 lookups, one report read for the
+first time):
+
+- **AWS guidance on finding and stopping these agents (published 18 Dec).** Three points matter
+  for a site-side tripwire. First, in the incidents AWS's response team worked, the source
+  addresses changed from one incident to the next (rented servers and proxies), so matching
+  addresses missed them; the names the agents use lasted longer. Second, the agents name what
+  they create with `artex` or `artx`, then usually a number and a role, and the same shape shows
+  up in user-agents sent to customers' web applications. The existing user-agent match already
+  caught most of the listed strings but missed the form with a number straight after `artx`.
+  AWS is clear that these are defaults an operator can change: finding one is strong evidence,
+  not finding one proves nothing. Third, the advice to see the activity where it enters and to
+  send edge events to detection tools, which is what consistent logs are for. The rest (cloud
+  account hunting, managed address lists, AWS products) is outside what a Worker in front of a
+  site can do. About a third of the incidents began with a site being made to fetch the cloud
+  metadata address, which the Worker already counts as a strike.
+  [AWS Security Blog](https://aws.amazon.com/blogs/security/how-to-detect-and-defend-against-artex-ai-agent-activity-in-your-aws-environment/)
+  (read in part: the four lessons, the indicator section and the edge section)
+- **Headlines only, not read:** an Aviatrix summary of the same AWS material
+  ([link](https://aviatrix.ai/threat-research-center/artex-ai-agent-aws-agentic-offensive-framework-2026/));
+  a Brandefense summary of a Unit 42 extortion case that began with ARTEX reconnaissance
+  ([link](https://brandefense.io/security-news/inception-cl-cri-1331-artex-reconnaissance/)).
+- X search for 19 December returned nothing. The Reddit search for the past day returned one
+  unrelated thread.
+- **Seen and not adopted:** a video and posts again explaining honeypots that take over the
+  attacking agent; stays rejected. AWS's log queries were read for the pattern only; no code was
+  copied.
+
+What changed because of it:
+
+- **Default names count as a self-named tool.** A user-agent or URL carrying `artex` or `artx`, a
+  number of two or more digits and a role is one strike, like the other self-naming signals.
+  Choices made: in a user-agent it always counts; in a URL only when the site answered with a
+  4xx error, so a real page such as a shop's "Artex 2000" product is never counted. Names
+  without a number (`artex-proof`) are left out of the URL check as too close to ordinary words;
+  in a user-agent the older match already catches them. Request bodies are not checked yet
+  (backlog).
+- **Logs and a daily summary** (backlog item). Choices made:
+  - Every log line is one JSON object starting with `app`, `event` and `time`; events are
+    `flag`, `summary`, `budget` and `error`. Fields that were there before are unchanged.
+  - Each flag leaves a small marker for two days (kind, severity, network, country). A cron
+    trigger at 00:10 UTC counts the previous day's markers with a KV list and sends the totals to
+    the log and, if set, the alert webhook. The summary names no visitor address and calls flags
+    "suspicious automation".
+  - Cost: one more KV write per flag, at low priority, so it is dropped before any flag or bait
+    write when the budget runs low. On by default; `DAILY_SUMMARY = "off"` stops it.
+  - `wrangler.toml` gained the `[triggers]` cron line and the `DAILY_SUMMARY` var. Route, KV id
+    and secrets are untouched. Nothing was deployed.
+  - Limits: flags kept in memory leave no marker; at most 5,000 visitors are counted (the
+    message then says "or more"); a day with no flags still sends one short line.
+- Tests: 135 -> 165, all passing.

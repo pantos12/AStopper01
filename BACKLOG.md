@@ -30,13 +30,17 @@ One or two items are taken per automatic run, top first unless research says oth
       all name one made-up commit per site (2026-12-19, seventh run; sources: HarfangLab, Aikido).
 - [x] README note: blocking an address does not end a session or token already obtained
       (2026-12-19, seventh run; source: CyberLearner).
+- [x] Structured JSON logs (same `app`, `event`, `time` fields on every line) and a daily summary
+      to the log and the alert webhook, from a cron trigger (2026-12-19, eighth run; source: AWS
+      guidance to send edge events to detection tools).
+- [x] The frameworks' default "artex/artx + number + role" names count as a self-named tool: in a
+      user-agent always, in a URL only on an error answer (2026-12-19, eighth run; source: AWS).
 
 ## Open
 
 - [ ] Optional push of flagged addresses into a Cloudflare WAF IP list so blocking happens at the
       edge without the Worker.
 - [ ] Configurable decoy set per stack (WordPress, Laravel, Node, Django) and randomised bait values.
-- [ ] Structured JSON logs and a daily summary to the alert webhook.
 - [ ] Add an MIT LICENSE only if Djuro has asked for it in intel/inbox.md. (Not asked as of 2026-12-18;
       no intel/inbox.md exists.)
 
@@ -116,6 +120,17 @@ One or two items are taken per automatic run, top first unless research says oth
       (Source: HarfangLab.)
 - [ ] Alert wording: keep calling flags "suspicious automation", never "AI detected". Already the
       case; keep it that way in the daily summary. (Source: CYFIRMA.)
+- [ ] Daily summary follow-ups. Decisions for Djuro: keep it on by default (one more KV write per
+      flag, and a new `[triggers]` cron line in `wrangler.toml` that takes effect on his next
+      deploy), and whether a day with no flags should still send a message (it does now, as a
+      sign the Worker is alive). Not done: counts of strikes that never reached a flag, and
+      flags kept in memory while over the write budget.
+- [ ] Default-name follow-up: the same "artex/artx + number + role" names inside a small request
+      body (a sign-up form is where an agent would type one). Needs the body read once and shared
+      between the bait check and the strike counter. (Source: AWS, 2026-12-19.)
+- [ ] Edge blocking note for the WAF-list item: AWS and others now ship managed address lists
+      for these frameworks, but AWS itself says addresses changed from one incident to the next
+      and names lasted longer. Supports pushing only our own flagged addresses, short-lived.
 
 ## Rejected
 
