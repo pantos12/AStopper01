@@ -26,6 +26,10 @@ One or two items are taken per automatic run, top first unless research says oth
 - [x] Bait less recognisable, part one: per-visitor cloud key id and secret with a hidden
       checksum, AI-provider key line in the `.env` decoy; `/.git/HEAD` decoy (2026-12-19, sixth
       run; sources: CSA note, HarfangLab).
+- [x] More Git tripwires: branch files, `packed-refs`, `ORIG_HEAD` and the logs are decoys that
+      all name one made-up commit per site (2026-12-19, seventh run; sources: HarfangLab, Aikido).
+- [x] README note: blocking an address does not end a session or token already obtained
+      (2026-12-19, seventh run; source: CyberLearner).
 
 ## Open
 
@@ -91,12 +95,22 @@ One or two items are taken per automatic run, top first unless research says oth
 - [ ] Client-mix signal, with numbers: 20 or more requests and three or more client families from
       one address in a minute. (Source: Elastic's hunt as summarised by CyberLearner, 2026-12-18.)
       Same item as "Client-mix signal" above; needs in-memory per-request counting.
-- [ ] README note: blocking an address does not end a session or token an agent already obtained;
-      owners should revoke those after a flag. (Source: CyberLearner, 2026-12-18.)
-- [ ] More Git tripwires: `/.git/index`, `/.git/packed-refs`, `/.git/logs/HEAD` and object paths
-      as decoys, with answers that stay consistent with each other so a full download attempt
-      keeps the agent busy. (Source: HarfangLab, an agent pulled a whole repository in under half
-      a minute, 2026-12-19.)
+- [ ] Git tripwires, what is left: `/.git/index` and object paths (`/.git/objects/...`) are not
+      decoys yet; a miss on them counts as an ordinary strike. Serving believable objects means
+      building compressed Git objects in the Worker. Decision for Djuro: worth the extra code?
+      (Sources: HarfangLab; Aikido, 2026-12-19.)
+- [ ] Decoys for flagged visitors only, on paths the site answers 404: after a flag, shadow mode
+      could answer further misses with static decoys (fake backup, fake Git files) instead of
+      passing them on, to spend the agent's time without touching real pages. One vendor test
+      measured several times longer runs and reports made mostly of decoy findings. Decision for
+      Djuro: this is a third mode between shadow and block ("distract"). Static content only.
+      (Source: Aikido test, 2026-12-19.)
+- [ ] Decoy source map (`.js.map`) offered only to already flagged visitors; agents fetch source
+      maps hoping to read client logic. Not a strike for ordinary visitors (see Rejected).
+      (Source: Aikido test.)
+- [ ] Duplicate-request signal: the same unusual request arriving twice within seconds from one
+      visitor (sub-agents repeating each other). Weak on its own; a possible half strike.
+      (Source: FBI flash alert as summarised by Netwrix, 2026-12-19.)
 - [ ] Source-reading follow-up: an agent that has read source code asks for real but unlinked
       paths within a minute; the sensitive-route setting above is the natural place to catch it.
       (Source: HarfangLab.)

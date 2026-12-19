@@ -287,3 +287,59 @@ What changed because of it:
 - **`/.git/HEAD` is a decoy.** It answers like a real repository and flags at once. It carries no
   bait, so it costs one KV write instead of two (three with a fingerprint).
 - Tests: 99 -> 117, all passing.
+
+## 2026-12-19 (seventh run, 05:55 UTC)
+
+What was new since the sixth entry (five hours earlier; 6 lookups, two reports read for the first
+time):
+
+- **A measured test of decoys against ARTEX.** Aikido ran an ARTEX fork on a cheap model against
+  two of its own test apps, with and without decoys served by its in-app firewall. Decoys were
+  given only to addresses already judged to be automated probing, and only on paths the app would
+  have answered with 404, so real pages and real users were untouched. Against a deliberately
+  weak app the agent found about half as many real flaws in an hour. Against a hardened app it
+  ran more than four times as long, sent about fifteen times the requests, and most of the
+  findings in its final report were decoys. The decoys that held it longest were a fake exposed
+  Git folder (the agent kept going as long as the files agreed with what it had seen elsewhere),
+  a fake backup and a challenge page. Sub-agents work in parallel: one brute-forces common
+  paths, which is what trips detection, while others read the home page and its links. Vendor
+  test of the vendor's own product, so the numbers are a direction, not a benchmark.
+  [Aikido test](https://www.aikido.dev/blog/aikido-zen-sidequest-ai-attacker-decoys-testing)
+  (read in full);
+  [Aikido overview](https://www.aikido.dev/blog/deception-technology-history-honeypots)
+  (search summary only)
+- **FBI flash alert, second-hand.** A Netwrix summary (18 Dec) of the November FBI alert lists
+  what agent traffic looks like in logs: short bursts, many failed attempts that each differ a
+  little, the same request repeated by sub-agents, and rapid runs against sign-in and search
+  pages. Server-side signs (new script files, new SSH keys) are outside what a Worker can see.
+  Nothing here contradicts the strike counter; the duplicate-request idea goes to the backlog.
+  [Netwrix](https://netwrix.com/en/resources/blog/artex-ai-fbi-flash-alert/) (read in full; the
+  FBI document itself was not opened)
+- **Headlines only, not read:** Hunt.io's guide to finding the attackers' own servers (useful to
+  network defenders, not to a site-side tripwire)
+  ([link](https://hunt.io/blog/hunting-ai-offensive-frameworks)); a CrowdStrike explainer page
+  on ARTEX ([link](https://www.crowdstrike.com/en-us/cybersecurity-101/artificial-intelligence/artex/)).
+- X search for 18 to 19 December returned nothing. The Reddit search for the past day returned
+  nothing.
+- **Seen and not adopted:** social posts again praising decoys that run code on the attacker's
+  machine; stays rejected. Aikido's challenge page that sometimes rejects correct answers is not
+  taken either: it would need per-request state and could catch a real person.
+
+What changed because of it:
+
+- **The Git decoy is now a whole folder, not two files** (backlog: more Git tripwires). Choices
+  made:
+  - New decoy paths: `/.git/refs/heads/main`, `/.git/refs/remotes/origin/main`,
+    `/.git/ORIG_HEAD`, `/.git/packed-refs`, `/.git/logs/HEAD` and `/.git/logs/refs/heads/main`.
+    Any of them flags at once, like `/.git/HEAD`.
+  - They all name one commit, and agree with the existing `HEAD` and `config` decoys (branch
+    `main`, same remote). The commit id is derived from `HONEY_SECRET`: stable on one site,
+    different on every site, so it cannot be recognised across installs. It points at nothing;
+    no object can be downloaded and no real source is involved.
+  - They carry no bait, so each costs one KV write (two with a fingerprint).
+  - Not done: `/.git/index` and object paths, which need compressed Git objects built in the
+    Worker (backlog, decision for Djuro). A miss on them still counts as a strike.
+  - Limit, unchanged: in shadow mode a flagged visitor's later requests go to the site, so it
+    sees only the first decoy it opens.
+- **README:** a flag does not end a session or token the visitor already has; revoke after a flag.
+- Tests: 117 -> 135, all passing.

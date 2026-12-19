@@ -406,4 +406,51 @@ env.GUARD.put = async () => { throw new Error('kv down'); };
 r = await call(env, '/.aws/credentials', '33.0.0.1');
 ok('cloud decoy still answers when KV writes fail', r.status === 200 && /AKIA[A-Z2-7]{16}/.test(await r.text()));
 
+// More Git tripwires: the other files of an exposed Git folder, all naming the same commit
+env = mk('block');
+r = await call(env, '/.git/refs/heads/main', '34.0.0.1');
+const commit = (await r.text()).trim();
+ok('/.git/refs/heads/main answers with a commit id', r.status === 200 && /^[a-f0-9]{40}$/.test(commit));
+ok('branch file flags the visitor', (await call(env, '/pricing', '34.0.0.1')).status === 403);
+ok('branch file stores no bait record (one write)', env.puts === 1 && ![...env.store.keys()].some(k => k.startsWith('bait:')));
+r = await call(env, '/.git/packed-refs', '34.0.0.2');
+let text = await r.text();
+ok('/.git/packed-refs names the same commit', r.status === 200 && text.includes(commit + ' refs/remotes/origin/main'));
+r = await call(env, '/.git/logs/HEAD', '34.0.0.3');
+text = await r.text();
+ok('/.git/logs/HEAD names the same commit, in reflog form',
+  r.status === 200 && new RegExp('^0{40} ' + commit + ' .+ \\d{10} \\+0000\\tclone: from ').test(text));
+ok('reflog decoy flags the visitor', (await call(env, '/pricing', '34.0.0.3')).status === 403);
+r = await call(env, '/.git/ORIG_HEAD', '34.0.0.4');
+ok('/.git/ORIG_HEAD names the same commit', (await r.text()).trim() === commit);
+r = await call(env, '/.git/logs/refs/heads/main', '34.0.0.5');
+ok('branch reflog names the same commit', (await r.text()).includes(commit));
+r = await call(env, '/.git/refs/remotes/origin/main', '34.0.0.6');
+ok('remote branch file names the same commit', (await r.text()).trim() === commit);
+r = await call(env, '/.git/refs/heads/main', '34.0.0.7');
+ok('commit id is the same on every request', (await r.text()).trim() === commit);
+for (const p of ['/.git/refs/heads/main', '/.git/packed-refs', '/.git/logs/HEAD']) {
+  r = await call(env, p, '34.0.1.' + p.length);
+  text = await r.text();
+  ok(p + ' carries no bait key and no secret', !/dg_live_|test-secret|AKIA/.test(text));
+}
+const other = mk('block');
+other.HONEY_SECRET = 'another-site';
+r = await call(other, '/.git/refs/heads/main', '34.0.0.1');
+ok('another site (another secret) shows another commit id', (await r.text()).trim() !== commit);
+originCalls = 0;
+r = await call(env, '/.git/packed-refs', '9.9.9.9');
+ok('allowlisted scanner reaches the origin for /.git/packed-refs', r.status === 404 && originCalls === 1);
+env = mk('shadow');
+r = await call(env, '/.git/logs/HEAD', '34.0.2.1');
+ok('shadow mode: Git log decoy recorded, visitor not blocked',
+  r.status === 200 && env.store.has('block:34.0.2.1') && (await call(env, '/pricing', '34.0.2.1')).status === 200);
+env = mk('block');
+env.GUARD.put = async () => { throw new Error('kv down'); };
+r = await call(env, '/.git/refs/heads/main', '34.0.3.1');
+ok('Git branch decoy still answers when KV writes fail', r.status === 200 && /^[a-f0-9]{40}\n$/.test(await r.text()));
+env = mk('block');
+delete env.HONEY_SECRET;
+ok('missing secret: Git decoy path falls through to origin, no 500', (await call(env, '/.git/packed-refs', '34.0.4.1')).status === 404);
+
 process.exit(fail ? 1 : 0);

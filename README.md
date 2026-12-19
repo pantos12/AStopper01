@@ -4,7 +4,7 @@ A free, self-hosted tripwire for AI hacking agents (ARTEX, Cairn, HexStrike and 
 
 ## What it does
 
-- Serves decoy files (`/.env`, `/.git/config`, `/.git/HEAD`, fake admin pages) that real visitors never open.
+- Serves decoy files (`/.env`, fake admin pages, the files of an exposed Git folder) that real visitors never open. The Git decoys (`config`, `HEAD`, the branch files, `packed-refs` and the logs) all name the same made-up commit, so the folder looks real from every file, and there is no source behind it to download.
 - Gives every prober a unique fake API key and a fake login (user name `svc_deploy` by default, set `BAIT_USER` to change it). If the key or the password is used again from any address, on any path including your real sign-in form, the new address is flagged and tied back to the original one.
 - Also plants a fake cloud key (key id and secret, different for every visitor) and a fake AI-provider key in the shape agents search for. Neither has a fixed prefix or a well-known example value; both are recognised by a hidden checksum when they come back.
 - Scores behaviour, not names: 3 scanner-style misses in 10 minutes flag a visitor even with no decoy hit.
@@ -25,6 +25,7 @@ A free, self-hosted tripwire for AI hacking agents (ARTEX, Cairn, HexStrike and 
 - See a bait password inside a request body of 8 KB or more, or one sent in a form the Worker does not read (for example hashed by the client before sending).
 - Tell a crawler that ignores `robots.txt` from an attacker: both are flagged when they open a honey path. Add crawlers you rely on to `ALLOW_IPS` if that happens.
 - See a planted cloud or AI key that is tried against the provider instead of against your site: the Worker only sees requests to your own domain.
+- End a session an agent already has: blocking an address does not cancel a login or token obtained before the flag. After a flag, revoke sessions and rotate any real secret the visitor could have reached.
 - Block instantly worldwide: Workers KV can take up to about a minute to sync.
 - Follow an attacker who changes network, user-agent or client between requests (for example through home-connection proxies or a scripted browser): the fingerprint then changes too. Planted keys and passwords still follow them.
 - Share flags between Worker instances while over the write budget: memory is per instance and is lost on restart, and the write counters are per instance too, so the cap is approximate.

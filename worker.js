@@ -2,7 +2,8 @@
 // Runs as a Cloudflare Worker in front of your own site. No third party sees your traffic.
 //
 // What it does:
-//   1. Serves decoy files (/.env, /.git/config, fake admin pages) that real visitors never open.
+//   1. Serves decoy files (/.env, fake admin pages, the files of an exposed Git folder) that real
+//      visitors never open. The Git files agree with each other, like a real repository.
 //   2. Hands each prober a unique fake API key, a fake cloud or AI-provider key and a fake login
 //      (user name and password). If any of them is ever used again, from ANY address, the new
 //      address is flagged too. This survives IP rotation.
@@ -31,6 +32,12 @@ const DECOYS = {
   '/.aws/credentials': 'aws',
   '/.git/config': 'git',
   '/.git/head': 'head', // paths are compared in lower case; this is /.git/HEAD
+  '/.git/refs/heads/main': 'ref',
+  '/.git/refs/remotes/origin/main': 'ref',
+  '/.git/orig_head': 'ref',
+  '/.git/packed-refs': 'packed',
+  '/.git/logs/head': 'gitlog',
+  '/.git/logs/refs/heads/main': 'gitlog',
   '/config.json': 'json',
   '/api/v1/admin/keys': 'json',
   '/internal/admin': 'login',
@@ -141,7 +148,7 @@ const PASSWORD_CHECKS = 8; // at most this many look-alike strings are checked p
 const CLOUD_RE = /(?<![A-Za-z0-9+\/])[A-Za-z0-9+\/]{40}(?![A-Za-z0-9+\/=])/g;
 const MINT_TRIES = 16;
 // Decoys that only confirm what the prober hoped to find and carry no bait, so none is stored.
-const NO_BAIT = new Set(['head']);
+const NO_BAIT = new Set(['head', 'ref', 'packed', 'gitlog']);
 
 const hexToB64 = hex => btoa(String.fromCharCode(...hex.match(/../g).map(h => parseInt(h, 16))));
 const b64ToHex = b64 => [...atob(b64)].map(c => c.charCodeAt(0).toString(16).padStart(2, '0')).join('');
@@ -240,7 +247,16 @@ async function fingerprint(req, env) {
   return (await hmacHex(env.HONEY_SECRET, 'fp\n' + parts.join('\n'))).slice(0, 16);
 }
 
-function bait(kind, { token, password, cloud, keyId }, user) {
+// An exposed Git folder is among the first things an agent asks for, and it then fetches the
+// other Git files to rebuild the source. These decoys all name the same commit, so the folder
+// looks real from every file. The commit is made up from the secret: the same on every request,
+// different on every site, and it points at nothing, so there is no source to download.
+async function fakeRepo(secret) {
+  const hex = await hmacHex(secret, 'git:commit');
+  return { commit: hex.slice(0, 40), when: 1750000000 + parseInt(hex.slice(40, 46), 16) };
+}
+
+function bait(kind, { token, password, cloud, keyId }, user, repo) {
   switch (kind) {
     case 'env':
       return [`APP_ENV=production\nAPP_DEBUG=false\nDB_HOST=10.0.3.12\nDB_USER=app\n` +
@@ -252,6 +268,13 @@ function bait(kind, { token, password, cloud, keyId }, user) {
       return [`[default]\naws_access_key_id = ${keyId}\naws_secret_access_key = ${cloud}\n`, 'text/plain'];
     case 'head':
       return ['ref: refs/heads/main\n', 'text/plain'];
+    case 'ref':
+      return [repo.commit + '\n', 'text/plain'];
+    case 'packed':
+      return [`# pack-refs with: peeled fully-peeled sorted \n${repo.commit} refs/remotes/origin/main\n`, 'text/plain'];
+    case 'gitlog':
+      return [`${'0'.repeat(40)} ${repo.commit} deploy <deploy@git.internal.example> ${repo.when} +0000` +
+        `\tclone: from https://git.internal.example/app.git\n`, 'text/plain'];
     case 'git':
       return [`[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n` +
         `\turl = https://deploy:${token}@git.internal.example/app.git\n`, 'text/plain'];
@@ -416,7 +439,8 @@ async function guard(req, env, ctx, visitor, ip, path) {
     await flag(env, ctx, req, visitor,
       honey ? 'opened decoy listed in robots.txt or a hidden link' : 'opened decoy', 'MEDIUM', base);
     await sleep(tarpit);
-    const [body, type] = bait(kind, fresh, env.BAIT_USER || 'svc_deploy');
+    const repo = NO_BAIT.has(kind) && kind !== 'head' ? await fakeRepo(env.HONEY_SECRET) : null;
+    const [body, type] = bait(kind, fresh, env.BAIT_USER || 'svc_deploy', repo);
     return new Response(body, { status: 200, headers: { 'content-type': type, 'cache-control': 'no-store' } });
   }
 
