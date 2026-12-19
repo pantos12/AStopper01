@@ -396,4 +396,9 @@ What changed because of it:
     and secrets are untouched. Nothing was deployed.
   - Limits: flags kept in memory leave no marker; at most 5,000 visitors are counted (the
     message then says "or more"); a day with no flags still sends one short line.
+- **Fix to earlier work:** about one bait cloud secret in 200 still contained a "+" or "/"
+  (16 tries were too few), which made one older test fail in roughly one run out of six. Now 64
+  tries. This was found only after the first commit of this run had been pushed: that commit
+  (ccba904) went out on a run where the older test failed, because the commit command did not
+  stop on the failure. The fix followed in the next commit, checked with 30 full test runs.
 - Tests: 135 -> 165, all passing.

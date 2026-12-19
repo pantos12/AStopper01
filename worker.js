@@ -156,7 +156,9 @@ const PASSWORD_CHECKS = 8; // at most this many look-alike strings are checked p
 // Bait cloud secret: 40 characters in the shape of a cloud provider's secret key, with no fixed
 // prefix. Decoded, it is the 6-byte "ref" plus a 24-byte checksum only we can produce.
 const CLOUD_RE = /(?<![A-Za-z0-9+\/])[A-Za-z0-9+\/]{40}(?![A-Za-z0-9+\/=])/g;
-const MINT_TRIES = 16;
+// About one random secret in four has no "+" or "/". 16 tries still let one in 200 through, which
+// made a test fail now and then; 64 tries leave about one in a billion.
+const MINT_TRIES = 64;
 // Decoys that only confirm what the prober hoped to find and carry no bait, so none is stored.
 const NO_BAIT = new Set(['head', 'ref', 'packed', 'gitlog']);
 
