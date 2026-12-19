@@ -38,12 +38,16 @@ One or two items are taken per automatic run, top first unless research says oth
 - [x] Sensitive-route setting (`SENSITIVE_PATHS`, empty by default): a refused request, or a
       changed retry after an error, on a route the owner lists is a strike (2026-12-19, ninth
       run; sources: Harness hunt, HarfangLab, Aviatrix case study).
+- [x] Randomised bait values, part one: database address, Git host, Git user, database user and
+      repository name in the decoys are worked out from the secret, so installs no longer share
+      them (2026-12-19, tenth run; source: reports of a fork with honeypot-matching rules).
 
 ## Open
 
 - [ ] Optional push of flagged addresses into a Cloudflare WAF IP list so blocking happens at the
       edge without the Worker.
-- [ ] Configurable decoy set per stack (WordPress, Laravel, Node, Django) and randomised bait values.
+- [ ] Configurable decoy set per stack (WordPress, Laravel, Node, Django). (Randomised filler
+      values were done on 2026-12-19; see Done.)
 - [ ] Add an MIT LICENSE only if Djuro has asked for it in intel/inbox.md. (Not asked as of 2026-12-18;
       no intel/inbox.md exists.)
 
@@ -145,6 +149,11 @@ One or two items are taken per automatic run, top first unless research says oth
       answered 404, 401 or 403 from one client in a minute. Same item as "Burst-and-error
       signal" above. (Source: ThreatDefence repository listing citing Microsoft, 2026-12-19;
       listing only.)
+- [ ] Strings still shared by every install, now that a fork ships honeypot-matching rules: the
+      `dg_live_` key prefix, the default bait user `svc_deploy`, the three default honey paths,
+      the wording of the decoy sign-in page and its comments, and the fixed decoy path list.
+      Decision for Djuro: drop `dg_live_` for checksum-only keys (the single most recognisable
+      string left). (Source: X post on the "ARTEX Ultra" rules, snippet only, 2026-12-19.)
 
 ## Rejected
 

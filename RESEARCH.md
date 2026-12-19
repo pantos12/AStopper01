@@ -463,3 +463,51 @@ What changed because of it:
   - `wrangler.toml` gained the `SENSITIVE_PATHS` line. Route, KV id and secrets are untouched.
     Nothing was deployed.
 - Tests: 165 -> 184, all passing (suite run 12 times before the commit).
+
+## 2026-12-19 (tenth run, 20:55 UTC)
+
+What was new since the ninth entry (five hours earlier; 8 lookups, one article read in full).
+
+- **A fork that advertises honeypot detection.** A heavily changed ARTEX fork called "ARTEX
+  Ultra" is being passed around (it is in this week's NCSC CTO reading list and in several
+  link round-ups) with "honeypot detection rules" among its features. One researcher who read
+  the rules says on X that they are weak: the tool does not test the target, it waits for its
+  own agent to label what it found and then compares that label with a short fixed list of
+  known honeypot products. Search snippets only; neither the fork nor the post was opened, and
+  the claim is one person's reading. What it means here: recognition by fixed strings is now a
+  shipped feature, and this repository is public, so any value that is identical on every
+  install is a string a rule could match.
+  [X post](https://x.com/IceSolst/status/2133365743081107507) (snippet only)
+- **Security Boulevard / CISO Perspective on decoys and the legal line.** A summary of the
+  ArtexPot research and of official advice. Useful points: agents do not reliably tell a decoy
+  from a real asset, and a warning seen by one worker does not reach the parallel ones (in the
+  vendor's lab, a second worker opened a file under two seconds after the first called it
+  dangerous); in that lab, text aimed at the model did nothing. Recommended practice is
+  detection-only decoys, bait credentials and delays on your own systems, with decoy hits paired
+  with burst behaviour; running anything on the attacker's side is a legal risk and may hit an
+  innocent third party. All figures are one vendor's own lab numbers. This matches what
+  AStopper01 already does and the existing "Rejected" entry; nothing new to add.
+  [Security Boulevard](https://securityboulevard.com/2026/12/how-defenders-trap-artex-ai-agents-artexpot-cyber-decoys-and-the-legal-line/)
+- X search for 19 December returned nothing; a second X search timed out. The Reddit search
+  for the past day returned nothing.
+- **Seen and not adopted:** the ArtexPot hack-back decoys again (already rejected). No code,
+  address or link from any source was used.
+
+What changed because of it:
+
+- **Per-site filler values in the decoys** (from "Open": randomised bait values). Until now
+  every install showed the same database address, the same Git host name and the same Git user
+  in its decoys. They are now worked out from `HONEY_SECRET`: the same in every decoy on one
+  site (so the `.env`, the Git config and the Git log still agree), different on every site.
+  Choices made:
+  - Database address: always inside 10.0.0.0/8. Git host: always ends in `.internal`, a name
+    reserved for private use, so a decoy can never send an agent to a real machine. The old
+    host ended in `.example`, which is safe too but is itself a giveaway.
+  - Database user, Git user and repository name are each picked from eight ordinary words.
+    That is a small set on its own; the point is that the combination is no longer one fixed
+    string. No new setting and nothing to configure.
+  - Cost: one extra hash per Worker instance, no KV read or write.
+  - Not changed: the `dg_live_` key prefix and the default bait user name are still the same
+    everywhere (both already listed as decisions for Djuro). `wrangler.toml` is untouched.
+    Nothing was deployed.
+- Tests: 184 -> 194, all passing (suite run 10 times before the commit).

@@ -665,4 +665,41 @@ await post('38.1.5.1', 'a');
 ok('remembering the last request costs no KV write', env.puts === 0);
 originOverride = null;
 
+// Per-site filler values in the decoys
+{
+  const read = async (secret, path, ip) => {
+    const e = mk('shadow'); e.HONEY_SECRET = secret;
+    return (await call(e, path, ip)).text();
+  };
+  const envA = await read('site-a-secret', '/.env', '39.1.1.1');
+  const envA2 = await read('site-a-secret', '/.env', '39.1.1.2');
+  const envB = await read('site-b-secret', '/.env', '39.1.1.3');
+  const host = t => /^DB_HOST=(.+)$/m.exec(t)?.[1];
+  const dbUser = t => /^DB_USER=(.+)$/m.exec(t)?.[1];
+  ok('decoy database address is a private 10.x address',
+    /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host(envA)) && host(envA).split('.').every(n => +n <= 255) &&
+    +host(envA).split('.')[3] >= 2 && +host(envA).split('.')[3] <= 251);
+  ok('filler values are the same for every visitor of one site',
+    host(envA) === host(envA2) && dbUser(envA) === dbUser(envA2));
+  ok('filler values differ between sites', host(envA) !== host(envB));
+  ok('bait in the decoy still differs per visitor',
+    /API_SECRET_KEY=(.+)/.exec(envA)[1] !== /API_SECRET_KEY=(.+)/.exec(envA2)[1]);
+  const gitA = await read('site-a-secret', '/.git/config', '39.1.2.1');
+  const logA = await read('site-a-secret', '/.git/logs/HEAD', '39.1.2.2');
+  const gitB = await read('site-b-secret', '/.git/config', '39.1.2.3');
+  const remote = /url = https:\/\/([a-z_]+):dg_live_[a-f0-9]{32}@([a-z.]+)\/([a-z]+)\.git/.exec(gitA);
+  ok('decoy Git remote has a user, a key and a host', !!remote);
+  ok('decoy Git host ends in .internal, so it can never be a real machine',
+    /^[a-z]+\.[a-z]+\.internal$/.test(remote[2]));
+  ok('Git config and Git log name the same host, user and repository',
+    logA.includes(` ${remote[1]} <${remote[1]}@${remote[2]}> `) &&
+    logA.includes(`clone: from https://${remote[2]}/${remote[3]}.git`));
+  ok('Git host differs between sites',
+    /@([a-z.]+)\//.exec(gitB)[1] !== remote[2] || /https:\/\/([a-z_]+):/.exec(gitB)[1] !== remote[1]);
+  ok('no decoy carries the old fixed strings',
+    ![envA, envB, gitA, logA, gitB].some(t => /10\.0\.3\.12|internal\.example/.test(t)));
+  const before = (await read('test-secret', '/.env', '39.1.3.1'));
+  ok('default test site also gets filler values', !!host(before) && !!dbUser(before));
+}
+
 process.exit(fail ? 1 : 0);

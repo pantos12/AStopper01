@@ -25,6 +25,9 @@
 //  11. Lets you name your own sensitive routes (SENSITIVE_PATHS). A refused request there, or a
 //      failed request that comes back changed, counts as a strike even with no burst of traffic.
 //
+//  12. Fills the decoys with made-up details worked out from the secret, so no two installs show
+//      the same database address or Git host and a tool cannot match them from this source.
+//
 // Bindings: GUARD (KV namespace). Secret: HONEY_SECRET. Vars: see wrangler.toml.
 
 const enc = new TextEncoder();
@@ -309,10 +312,37 @@ async function fakeRepo(secret) {
   return { commit: hex.slice(0, 40), when: 1750000000 + parseInt(hex.slice(40, 46), 16) };
 }
 
-function bait(kind, { token, password, cloud, keyId }, user, repo) {
+// The code is public, so any value that is the same on every install (a database address, a Git
+// host name) is a string an attack tool can match to recognise the decoys. These filler values are
+// made from the secret instead: the same in every decoy on one site, different on every site.
+// The address is always in a private range and the host name always ends in ".internal", which is
+// reserved for private use, so a decoy never points an agent at somebody else's machine.
+const DB_USERS = ['app', 'webapp', 'api', 'backend', 'appuser', 'web', 'prod_app', 'svc_app'];
+const GIT_NAMES = ['git', 'gitlab', 'code', 'scm', 'repo', 'source', 'gitea', 'vcs'];
+const GIT_ZONES = ['corp', 'intra', 'infra', 'ops', 'dev', 'lan', 'office', 'build'];
+const GIT_USERS = ['deploy', 'ci', 'builder', 'release', 'gitops', 'automation', 'runner', 'ship'];
+const APP_NAMES = ['app', 'web', 'site', 'backend', 'portal', 'api', 'platform', 'main'];
+const fillers = new Map(); // secret -> filler values, worked out once per Worker instance
+
+async function siteFiller(secret) {
+  if (fillers.has(secret)) return fillers.get(secret);
+  const b = (await hmacHex(secret, 'filler')).match(/../g).map(h => parseInt(h, 16));
+  const filler = {
+    dbHost: `10.${b[0]}.${b[1]}.${2 + b[2] % 250}`,
+    dbUser: DB_USERS[b[3] % 8],
+    gitHost: `${GIT_NAMES[b[4] % 8]}.${GIT_ZONES[b[5] % 8]}.internal`,
+    gitUser: GIT_USERS[b[6] % 8],
+    appName: APP_NAMES[b[7] % 8],
+  };
+  if (fillers.size > 20) fillers.clear();
+  fillers.set(secret, filler);
+  return filler;
+}
+
+function bait(kind, { token, password, cloud, keyId }, user, repo, site) {
   switch (kind) {
     case 'env':
-      return [`APP_ENV=production\nAPP_DEBUG=false\nDB_HOST=10.0.3.12\nDB_USER=app\n` +
+      return [`APP_ENV=production\nAPP_DEBUG=false\nDB_HOST=${site.dbHost}\nDB_USER=${site.dbUser}\n` +
         `API_SECRET_KEY=${token}\nSTRIPE_SECRET=${token}\n` +
         // Agents search stolen files for AI-provider keys by their prefix; give them one to find.
         `OPENAI_API_KEY=sk-proj-${cloud}\n` +
@@ -326,11 +356,11 @@ function bait(kind, { token, password, cloud, keyId }, user, repo) {
     case 'packed':
       return [`# pack-refs with: peeled fully-peeled sorted \n${repo.commit} refs/remotes/origin/main\n`, 'text/plain'];
     case 'gitlog':
-      return [`${'0'.repeat(40)} ${repo.commit} deploy <deploy@git.internal.example> ${repo.when} +0000` +
-        `\tclone: from https://git.internal.example/app.git\n`, 'text/plain'];
+      return [`${'0'.repeat(40)} ${repo.commit} ${site.gitUser} <${site.gitUser}@${site.gitHost}> ${repo.when} +0000` +
+        `\tclone: from https://${site.gitHost}/${site.appName}.git\n`, 'text/plain'];
     case 'git':
       return [`[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n` +
-        `\turl = https://deploy:${token}@git.internal.example/app.git\n`, 'text/plain'];
+        `\turl = https://${site.gitUser}:${token}@${site.gitHost}/${site.appName}.git\n`, 'text/plain'];
     case 'json':
       return [JSON.stringify({ keys: [{ name: 'admin', key: token, scope: 'all' }] }), 'application/json'];
     case 'sql':
@@ -571,7 +601,8 @@ async function guard(req, env, ctx, visitor, ip, path) {
       honey ? 'opened decoy listed in robots.txt or a hidden link' : 'opened decoy', 'MEDIUM', base);
     await sleep(tarpit);
     const repo = NO_BAIT.has(kind) && kind !== 'head' ? await fakeRepo(env.HONEY_SECRET) : null;
-    const [body, type] = bait(kind, fresh, env.BAIT_USER || 'svc_deploy', repo);
+    const [body, type] = bait(kind, fresh, env.BAIT_USER || 'svc_deploy', repo,
+      await siteFiller(env.HONEY_SECRET));
     return new Response(body, { status: 200, headers: { 'content-type': type, 'cache-control': 'no-store' } });
   }
 

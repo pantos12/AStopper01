@@ -5,6 +5,7 @@ A free, self-hosted tripwire for AI hacking agents (ARTEX, Cairn, HexStrike and 
 ## What it does
 
 - Serves decoy files (`/.env`, fake admin pages, the files of an exposed Git folder) that real visitors never open. The Git decoys (`config`, `HEAD`, the branch files, `packed-refs` and the logs) all name the same made-up commit, so the folder looks real from every file, and there is no source behind it to download.
+- Fills the decoys with made-up details (database address, Git host, account names) worked out from your secret, so they are the same across your site and different from every other install. An attack tool cannot recognise the decoys by a fixed string from this repository.
 - Gives every prober a unique fake API key and a fake login (user name `svc_deploy` by default, set `BAIT_USER` to change it). If the key or the password is used again from any address, on any path including your real sign-in form, the new address is flagged and tied back to the original one.
 - Also plants a fake cloud key (key id and secret, different for every visitor) and a fake AI-provider key in the shape agents search for. Neither has a fixed prefix or a well-known example value; both are recognised by a hidden checksum when they come back.
 - Scores behaviour, not names: 3 scanner-style misses in 10 minutes flag a visitor even with no decoy hit.
