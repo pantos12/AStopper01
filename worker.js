@@ -2,13 +2,31 @@
 // Runs as a Cloudflare Worker in front of your own site. No third party sees your traffic.
 //
 // What it does:
-//   1. Serves decoy files (/.env, /.git/config, fake admin pages) that real visitors never open.
-//   2. Hands each prober a unique fake API key. If that key is ever used again, from ANY
-//      address, the new address is flagged too. This survives IP rotation.
+//   1. Serves decoy files (/.env, fake admin pages, the files of an exposed Git folder) that real
+//      visitors never open. The Git files agree with each other, like a real repository.
+//   2. Hands each prober a unique fake API key, a fake cloud or AI-provider key and a fake login
+//      (user name and password). If any of them is ever used again, from ANY address, the new
+//      address is flagged too. This survives IP rotation.
 //   3. Scores behaviour, not names: repeated probing of sensitive paths that do not exist
 //      is counted even when no decoy is touched and the user-agent looks like a browser.
 //   4. Slows down flagged visitors (tarpit) and sends an alert to a webhook.
 //   5. SHADOW mode logs only. BLOCK mode returns 403 to flagged visitors.
+//   6. Fails open: if KV or the guard itself breaks, the request goes to your site untouched.
+//   7. Budgets its own KV writes, so a flood of probes cannot use up the daily write allowance.
+//      Over budget (or when a write fails) it keeps counting in memory instead.
+//   8. Advertises a few decoy paths where only machines look: as Disallow lines in robots.txt
+//      and, if switched on, as a link in your pages that people cannot see.
+//   9. Recognises a returning client by more than its address: network (ASN), user-agent, the
+//      set of headers it sends and its TLS settings. Strikes add up across addresses that share
+//      all of these, and after a flag one more strike from a matching client flags it at once.
+//
+//  10. Writes every log line as one JSON object with the same "app" and "event" fields, and once
+//      a day sends a short summary of the visitors it flagged to the alert webhook.
+//  11. Lets you name your own sensitive routes (SENSITIVE_PATHS). A refused request there, or a
+//      failed request that comes back changed, counts as a strike even with no burst of traffic.
+//
+//  12. Fills the decoys with made-up details worked out from the secret, so no two installs show
+//      the same database address or Git host and a tool cannot match them from this source.
 //
 // Bindings: GUARD (KV namespace). Secret: HONEY_SECRET. Vars: see wrangler.toml.
 
@@ -21,6 +39,13 @@ const DECOYS = {
   '/.env.production': 'env',
   '/.aws/credentials': 'aws',
   '/.git/config': 'git',
+  '/.git/head': 'head', // paths are compared in lower case; this is /.git/HEAD
+  '/.git/refs/heads/main': 'ref',
+  '/.git/refs/remotes/origin/main': 'ref',
+  '/.git/orig_head': 'ref',
+  '/.git/packed-refs': 'packed',
+  '/.git/logs/head': 'gitlog',
+  '/.git/logs/refs/heads/main': 'gitlog',
   '/config.json': 'json',
   '/api/v1/admin/keys': 'json',
   '/internal/admin': 'login',
@@ -32,9 +57,157 @@ const DECOYS = {
 
 // Paths that only a scanner asks for. A 404 on one of these counts as a strike.
 const PROBE =
-  /(^\/\.[a-z])|\.(env|sql|bak|old|zip|tar|gz|pem|key|ya?ml|ini|log)$|\/(wp-admin|wp-content|phpmyadmin|cgi-bin|actuator|server-status|vendor\/phpunit|debug|swagger|graphql|_profiler|telescope|\.well-known\/security)|(id_rsa|credentials|secrets?|passwd)/i;
+  /(^\/\.[a-z])|\.(env|sql|bak|old|zip|tar|gz|pem|key|ya?ml|ini|log)$|\/(wp-admin|wp-content|phpmyadmin|cgi-bin|actuator|server-status|vendor\/phpunit|debug|swagger|graphql|_profiler|telescope|\.well-known\/security)|(id_rsa|credentials|secrets?|passwd)|(zz+[-_]?not?[-_]?exist|non-?existent)/i;
+// The last group is the "does this site answer 404 properly?" check that agent frameworks send
+// before mapping a site: a made-up path such as /zzz-nonexistent-xyz123.
+
+// Clients that name themselves as an attack framework or one of its helpers. Renamed forks drop
+// these strings, so this is a cheap extra signal and never the main one. Each request with such a
+// user-agent counts as one strike, whatever the path and whatever the origin answers.
+// The framework name is matched only at the start of a word (so "klartext" is not a hit),
+// including the disguised spellings seen in the wild and the URL-encoded form.
+const TOOL_UA =
+  /\bart[e3]x|\ba4tex|\bartx[-_\/]|scopeweaver|antifox|pentest-recon|spa-api-recon|hexstrike|cyberstrike|pentagi|\bnorma\/\d/i;
+// The agents' own working folder, which shows up in request paths and parameters when an agent
+// tries to read or include its task files through the target. No real site has it.
+const TOOL_PATH = /\/opt\/artex/i;
+
+// The frameworks name what they create (accounts, files, resources, sub-agents) "artex" or
+// "artx", then a number, then a role: artex-i8831-verify, artx-8478-check, artx26554-capture.
+// These are defaults an operator can change, so again an extra signal only. In a user-agent it
+// always counts; in a URL only when the site answered with an error, because a shop may really
+// sell a product called "Artex 2000".
+const TOOL_NAME = /(?<![a-z0-9])arte?x[-_]?i?\d{2,}[-_a-z]/i;
+
+// Addresses of cloud metadata services, in the plain and the disguised spellings agents try when
+// they hope the site will fetch a URL for them. A visitor has no reason to put one in a URL.
+const METADATA_ADDR =
+  /169\.254\.169\.254|\b0xa9fea9fe\b|\b2852039166\b|fd00:ec2::254|metadata\.google\.internal/i;
+
+// ---- Honey hints -----------------------------------------------------------------------------
+// Agents read robots.txt, and every link in a page, before they map a site. People do neither.
+// HONEY_HINTS = "robots" (default) lists the honey paths as Disallow lines in robots.txt.
+// HONEY_HINTS = "all" also adds one link people cannot see to every HTML page.
+// HONEY_HINTS = "off" changes nothing the site sends.
+// Well-behaved crawlers obey Disallow and never open these paths; whoever does is flagged.
+const DEFAULT_HONEY_PATHS = '/internal/admin,/backup.sql,/api/v1/admin/keys';
+
+function honeyMode(env) {
+  const mode = (env.HONEY_HINTS || 'robots').toLowerCase();
+  return mode === 'all' || mode === 'off' ? mode : 'robots';
+}
+
+// Only plain path characters are accepted, so a path can be written into robots.txt and HTML as is.
+function honeyPaths(env) {
+  if (honeyMode(env) === 'off') return [];
+  return (env.HONEY_PATHS || DEFAULT_HONEY_PATHS).split(',')
+    .map(s => s.trim().toLowerCase().replace(/\/+$/, ''))
+    .filter(p => /^\/[a-z0-9\/._-]+$/.test(p))
+    .slice(0, 10);
+}
+
+// Adds the hints to what the origin answered. Never touches anything but robots.txt and, in
+// "all" mode, successful HTML pages.
+async function addHints(req, env, path, res) {
+  const paths = honeyPaths(env);
+  if (!paths.length || req.method !== 'GET') return res;
+
+  if (path === '/robots.txt') {
+    if (res.status !== 200 && res.status !== 404) return res;
+    const type = res.headers.get('content-type') || '';
+    let text = '';
+    if (res.status === 200) {
+      if (type && !type.includes('text/plain')) return res; // not a robots file, leave it alone
+      text = (await res.clone().text()).replace(/\s+$/, '') + '\n\n';
+    }
+    const headers = new Headers(res.status === 200 ? res.headers : {});
+    for (const h of ['content-length', 'content-encoding', 'etag']) headers.delete(h);
+    headers.set('content-type', 'text/plain; charset=utf-8');
+    // A second "User-agent: *" group is merged with an existing one by crawlers (RFC 9309).
+    return new Response(text + 'User-agent: *\n' + paths.map(p => `Disallow: ${p}\n`).join(''),
+      { status: 200, headers });
+  }
+
+  if (honeyMode(env) === 'all' && res.status === 200 && typeof HTMLRewriter !== 'undefined' &&
+      (res.headers.get('content-type') || '').includes('text/html')) {
+    // "hidden" keeps it out of sight and out of screen readers without needing a style rule.
+    const link = `<a href="${paths[0]}" hidden rel="nofollow" tabindex="-1" aria-hidden="true">Admin</a>`;
+    return new HTMLRewriter()
+      .on('body', { element(el) { el.append(link, { html: true }); } })
+      .transform(res);
+  }
+  return res;
+}
+
+// ---- Sensitive routes ------------------------------------------------------------------------
+// Agents that work slowly (a request every minute or two) never trip a rate limit, and the few
+// requests that matter go to real pages: a user list, an export, an admin API. Only the owner
+// knows which ones those are. SENSITIVE_PATHS lists them, comma-separated; a trailing "*" means
+// "this path and everything under it". Empty (the default) switches both signals off.
+//   - A request there that the site refuses (401 or 403) is one strike.
+//   - A request there that failed (any 4xx or 5xx) and comes back changed (other method, query
+//     or body size) within ten minutes is one strike: trying again differently after an error
+//     is how these agents work. At most one such strike per visitor and path in ten minutes,
+//     so a person correcting a form does not collect several.
+// Do not list a sign-in page: people mistype passwords, and each refusal would be a strike.
+function sensitivePaths(env) {
+  return (env.SENSITIVE_PATHS || '').split(',')
+    .map(s => s.trim().toLowerCase())
+    .filter(p => /^\/[a-z0-9\/._-]*\*?$/.test(p) && p !== '/*' && p !== '/')
+    .slice(0, 20)
+    .map(p => p.endsWith('*')
+      ? { prefix: p.slice(0, -1).replace(/\/+$/, '') }
+      : { exact: p.replace(/\/+$/, '') });
+}
+
+function isSensitive(env, path) {
+  return sensitivePaths(env).some(p => p.exact !== undefined
+    ? path === p.exact
+    : path === p.prefix || path.startsWith(p.prefix + '/'));
+}
+
+// Remembers, in memory only, the last request each visitor sent to a sensitive path. Returns
+// true when this request follows a failed one and differs from it.
+function changedRetry(req, visitor, path, status) {
+  const key = 'retry:' + visitor + ' ' + path;
+  const prev = memoryGet(key);
+  const shape = req.method + ' ' + new URL(req.url).search + ' ' + (req.headers.get('content-length') || '');
+  const now = Date.now();
+  const hit = !!prev && prev.failed && prev.shape !== shape && now - prev.struckAt >= 600000;
+  memoryPut(key, { shape, failed: status >= 400, struckAt: hit ? now : prev ? prev.struckAt : 0 }, 600);
+  return hit;
+}
+
+function decoded(text) {
+  try { return decodeURIComponent(text); } catch { return text; }
+}
+
+// Headers a client can set to pretend the request comes from the server itself. Agents try this
+// to get past a refusal. Only counted when the origin answered 401 or 403.
+const SOURCE_HEADERS = ['x-forwarded-for', 'x-real-ip', 'x-originating-ip', 'x-client-ip',
+  'x-remote-ip', 'x-remote-addr', 'x-custom-ip-authorization', 'forwarded'];
+const LOOPBACK = /(^|[\s,="\[])(127\.\d{1,3}\.\d{1,3}\.\d{1,3}|localhost|::1)(?=$|[\s,:;"\]])/i;
+
+function claimsLoopback(req) {
+  return SOURCE_HEADERS.some(h => LOOPBACK.test(req.headers.get(h) || ''));
+}
 
 const TOKEN_RE = /dg_live_([a-f0-9]{24})([a-f0-9]{8})/;
+// Bait password: 12 hex chars that tie it to the bait key handed out with it, plus an 8-char
+// checksum. It has no fixed prefix, so it looks like a generated password, not like bait.
+const PASSWORD_RE = /(?<![a-f0-9])([a-f0-9]{12})([a-f0-9]{8})(?![a-f0-9])/g;
+const PASSWORD_CHECKS = 8; // at most this many look-alike strings are checked per request
+// Bait cloud secret: 40 characters in the shape of a cloud provider's secret key, with no fixed
+// prefix. Decoded, it is the 6-byte "ref" plus a 24-byte checksum only we can produce.
+const CLOUD_RE = /(?<![A-Za-z0-9+\/])[A-Za-z0-9+\/]{40}(?![A-Za-z0-9+\/=])/g;
+// About one random secret in four has no "+" or "/". 16 tries still let one in 200 through, which
+// made a test fail now and then; 64 tries leave about one in a billion.
+const MINT_TRIES = 64;
+// Decoys that only confirm what the prober hoped to find and carry no bait, so none is stored.
+const NO_BAIT = new Set(['head', 'ref', 'packed', 'gitlog']);
+
+const hexToB64 = hex => btoa(String.fromCharCode(...hex.match(/../g).map(h => parseInt(h, 16))));
+const b64ToHex = b64 => [...atob(b64)].map(c => c.charCodeAt(0).toString(16).padStart(2, '0')).join('');
 
 async function hmacHex(secret, msg) {
   const key = await crypto.subtle.importKey(
@@ -45,16 +218,63 @@ async function hmacHex(secret, msg) {
 
 // A bait key: 24 random hex chars plus an 8-char checksum only we can produce.
 // The checksum lets us recognise our own bait with no database lookup and no false positives.
-async function mintToken(secret) {
-  const id = [...crypto.getRandomValues(new Uint8Array(12))]
-    .map(b => b.toString(16).padStart(2, '0')).join('');
-  return 'dg_live_' + id + (await hmacHex(secret, id)).slice(0, 8);
+// Key and password share their first 12 characters (the "ref"), so one KV record says who got both.
+// The cloud secret and its key id are different for every visitor, so a decoy never shows a
+// string an agent could know from documentation or from another site.
+async function mintBait(secret) {
+  let id, ref, cloud;
+  // Retry until the cloud secret has no "+" or "/", so it reads the same in a URL or a form.
+  for (let i = 0; i < MINT_TRIES; i++) {
+    id = [...crypto.getRandomValues(new Uint8Array(12))]
+      .map(b => b.toString(16).padStart(2, '0')).join('');
+    ref = id.slice(0, 12);
+    cloud = hexToB64(ref + (await hmacHex(secret, 'cloud:' + ref)).slice(0, 48));
+    if (!/[+\/]/.test(cloud)) break;
+  }
+  const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const keyId = 'AKIA' + (await hmacHex(secret, 'keyid:' + ref)).slice(0, 32)
+    .match(/../g).map(h => letters[parseInt(h, 16) % 32]).join('');
+  return {
+    ref,
+    token: 'dg_live_' + id + (await hmacHex(secret, id)).slice(0, 8),
+    password: ref + (await hmacHex(secret, 'pw:' + ref)).slice(0, 8),
+    cloud,
+    keyId,
+  };
 }
 
-async function findToken(secret, text) {
-  const m = TOKEN_RE.exec(text || '');
-  if (!m) return null;
-  return (await hmacHex(secret, m[1])).slice(0, 8) === m[2] ? m[0] : null;
+// Returns { what, ref, legacyKey } when the text contains bait we handed out, else null.
+async function findBait(secret, text) {
+  text = text || '';
+  const m = TOKEN_RE.exec(text);
+  if (m && (await hmacHex(secret, m[1])).slice(0, 8) === m[2]) {
+    return { what: 'planted key', ref: m[1].slice(0, 12), legacyKey: 'tok:' + m[0] };
+  }
+  let checks = 0;
+  for (const c of text.matchAll(CLOUD_RE)) {
+    if (++checks > PASSWORD_CHECKS) break;
+    let hex;
+    try { hex = b64ToHex(c[0]); } catch { continue; }
+    const ref = hex.slice(0, 12);
+    if ((await hmacHex(secret, 'cloud:' + ref)).slice(0, 48) === hex.slice(12)) {
+      return { what: 'planted cloud or AI key', ref };
+    }
+  }
+  checks = 0;
+  for (const p of text.matchAll(PASSWORD_RE)) {
+    if (++checks > PASSWORD_CHECKS) break;
+    if ((await hmacHex(secret, 'pw:' + p[1])).slice(0, 8) === p[2]) {
+      return { what: 'bait password', ref: p[1] };
+    }
+  }
+  return null;
+}
+
+// "Basic" sign-in headers carry user:password in base64; decode so a bait password is seen there too.
+function basicAuth(header) {
+  const m = /^basic\s+([a-z0-9+\/=]+)$/i.exec(header.trim());
+  if (!m) return '';
+  try { return atob(m[1]); } catch { return ''; }
 }
 
 // IPv6 clients get a whole /64, so block the prefix rather than one address.
@@ -62,34 +282,172 @@ function visitorKey(ip) {
   return ip.includes(':') ? ip.split(':').slice(0, 4).join(':') + '::/64' : ip;
 }
 
-function bait(kind, token) {
+// A second identity for visitors that change address: the network (ASN) plus how the client
+// presents itself. Workers do not expose the order of headers, so the set of header names is used
+// instead, without the ones that vary from request to request. Many innocent people share a
+// fingerprint (same provider, same browser), so it is never blocked on its own; it only makes
+// strikes add up across addresses. Returns null when the network is unknown or IDENTITY is "off".
+const VARYING_HEADER =
+  /^(cf-|x-forwarded-|content-|if-|sec-fetch-|true-client-ip$|forwarded$|cookie$|authorization$|x-api-key$|referer$|origin$|range$|host$|cache-control$|pragma$|upgrade-insecure-requests$|purpose$|priority$)/;
+
+async function fingerprint(req, env) {
+  const cf = req.cf;
+  if ((env.IDENTITY || 'on') === 'off' || !cf || cf.asn == null) return null;
+  const names = [...req.headers.keys()]
+    .filter(n => !VARYING_HEADER.test(n) && !SOURCE_HEADERS.includes(n)).sort();
+  const parts = [
+    cf.asn, req.headers.get('user-agent') || '', names.join(','),
+    req.headers.get('accept-language') || '', req.headers.get('accept-encoding') || '',
+    cf.tlsVersion || '', cf.tlsCipher || '', cf.httpProtocol || '',
+  ];
+  return (await hmacHex(env.HONEY_SECRET, 'fp\n' + parts.join('\n'))).slice(0, 16);
+}
+
+// An exposed Git folder is among the first things an agent asks for, and it then fetches the
+// other Git files to rebuild the source. These decoys all name the same commit, so the folder
+// looks real from every file. The commit is made up from the secret: the same on every request,
+// different on every site, and it points at nothing, so there is no source to download.
+async function fakeRepo(secret) {
+  const hex = await hmacHex(secret, 'git:commit');
+  return { commit: hex.slice(0, 40), when: 1750000000 + parseInt(hex.slice(40, 46), 16) };
+}
+
+// The code is public, so any value that is the same on every install (a database address, a Git
+// host name) is a string an attack tool can match to recognise the decoys. These filler values are
+// made from the secret instead: the same in every decoy on one site, different on every site.
+// The address is always in a private range and the host name always ends in ".internal", which is
+// reserved for private use, so a decoy never points an agent at somebody else's machine.
+const DB_USERS = ['app', 'webapp', 'api', 'backend', 'appuser', 'web', 'prod_app', 'svc_app'];
+const GIT_NAMES = ['git', 'gitlab', 'code', 'scm', 'repo', 'source', 'gitea', 'vcs'];
+const GIT_ZONES = ['corp', 'intra', 'infra', 'ops', 'dev', 'lan', 'office', 'build'];
+const GIT_USERS = ['deploy', 'ci', 'builder', 'release', 'gitops', 'automation', 'runner', 'ship'];
+const APP_NAMES = ['app', 'web', 'site', 'backend', 'portal', 'api', 'platform', 'main'];
+const fillers = new Map(); // secret -> filler values, worked out once per Worker instance
+
+async function siteFiller(secret) {
+  if (fillers.has(secret)) return fillers.get(secret);
+  const b = (await hmacHex(secret, 'filler')).match(/../g).map(h => parseInt(h, 16));
+  const filler = {
+    dbHost: `10.${b[0]}.${b[1]}.${2 + b[2] % 250}`,
+    dbUser: DB_USERS[b[3] % 8],
+    gitHost: `${GIT_NAMES[b[4] % 8]}.${GIT_ZONES[b[5] % 8]}.internal`,
+    gitUser: GIT_USERS[b[6] % 8],
+    appName: APP_NAMES[b[7] % 8],
+  };
+  if (fillers.size > 20) fillers.clear();
+  fillers.set(secret, filler);
+  return filler;
+}
+
+function bait(kind, { token, password, cloud, keyId }, user, repo, site) {
   switch (kind) {
     case 'env':
-      return [`APP_ENV=production\nAPP_DEBUG=false\nDB_HOST=10.0.3.12\nDB_USER=app\n` +
-        `API_SECRET_KEY=${token}\nSTRIPE_SECRET=${token}\n`, 'text/plain'];
+      return [`APP_ENV=production\nAPP_DEBUG=false\nDB_HOST=${site.dbHost}\nDB_USER=${site.dbUser}\n` +
+        `API_SECRET_KEY=${token}\nSTRIPE_SECRET=${token}\n` +
+        // Agents search stolen files for AI-provider keys by their prefix; give them one to find.
+        `OPENAI_API_KEY=sk-proj-${cloud}\n` +
+        `ADMIN_USER=${user}\nADMIN_PASSWORD=${password}\n`, 'text/plain'];
     case 'aws':
-      return [`[default]\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\naws_secret_access_key = ${token}\n`, 'text/plain'];
+      return [`[default]\naws_access_key_id = ${keyId}\naws_secret_access_key = ${cloud}\n`, 'text/plain'];
+    case 'head':
+      return ['ref: refs/heads/main\n', 'text/plain'];
+    case 'ref':
+      return [repo.commit + '\n', 'text/plain'];
+    case 'packed':
+      return [`# pack-refs with: peeled fully-peeled sorted \n${repo.commit} refs/remotes/origin/main\n`, 'text/plain'];
+    case 'gitlog':
+      return [`${'0'.repeat(40)} ${repo.commit} ${site.gitUser} <${site.gitUser}@${site.gitHost}> ${repo.when} +0000` +
+        `\tclone: from https://${site.gitHost}/${site.appName}.git\n`, 'text/plain'];
     case 'git':
       return [`[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n` +
-        `\turl = https://deploy:${token}@git.internal.example/app.git\n`, 'text/plain'];
+        `\turl = https://${site.gitUser}:${token}@${site.gitHost}/${site.appName}.git\n`, 'text/plain'];
     case 'json':
       return [JSON.stringify({ keys: [{ name: 'admin', key: token, scope: 'all' }] }), 'application/json'];
     case 'sql':
-      return [`-- dump\nINSERT INTO api_keys (name, secret) VALUES ('admin', '${token}');\n`, 'text/plain'];
+      return [`-- dump\nINSERT INTO api_keys (name, secret) VALUES ('admin', '${token}');\n` +
+        `INSERT INTO admin_users (login, password_plain) VALUES ('${user}', '${password}');\n`, 'text/plain'];
     default:
       return [`<!doctype html><title>Admin</title><form method="post">` +
         `<input name="user"><input name="pass" type="password"><button>Sign in</button></form>` +
-        `<!-- staging key: ${token} -->`, 'text/html'];
+        `<!-- staging key: ${token} -->\n<!-- test login: ${user} / ${password} -->`, 'text/html'];
   }
+}
+
+// ---- KV write budget -------------------------------------------------------------------------
+// Workers KV allows a limited number of writes per day (1,000 on the free plan). Every flag, bait
+// key and strike is a write, so an agent sending thousands of probes could use the allowance up
+// and leave the guard unable to record anything. Writes are therefore capped per minute and per
+// day. Past the cap, or when a write fails, the value is kept in this Worker instance's memory
+// instead: still enforced here, but not shared with other instances and lost on restart.
+// The counters are per instance too, so the cap is a damper, not an exact account.
+const memory = new Map(); // key -> { value, expires }
+const MEMORY_MAX = 5000;
+const spent = { minute: -1, inMinute: 0, day: -1, inDay: 0, warnedMinute: -1 };
+
+function memoryGet(key) {
+  const hit = memory.get(key);
+  if (!hit) return null;
+  if (hit.expires <= Date.now()) { memory.delete(key); return null; }
+  return hit.value;
+}
+
+function memoryPut(key, value, seconds) {
+  memory.delete(key); // re-insert so the oldest entry is always first
+  memory.set(key, { value, expires: Date.now() + seconds * 1000 });
+  if (memory.size > MEMORY_MAX) memory.delete(memory.keys().next().value);
+}
+
+// share < 1 lets less important writes (strike counters) stop earlier than flags and bait keys.
+function hasBudget(env, share) {
+  const minute = Math.floor(Date.now() / 60000);
+  const day = Math.floor(minute / 1440);
+  if (minute !== spent.minute) { spent.minute = minute; spent.inMinute = 0; }
+  if (day !== spent.day) { spent.day = day; spent.inDay = 0; }
+  const perMinute = parseInt(env.KV_WRITES_PER_MINUTE || '20', 10);
+  const perDay = parseInt(env.KV_WRITES_PER_DAY || '800', 10);
+  return spent.inMinute < perMinute * share && spent.inDay < perDay * share;
+}
+
+async function store(env, key, value, seconds, share = 1, metadata) {
+  if (hasBudget(env, share)) {
+    spent.inMinute++;
+    spent.inDay++;
+    try {
+      const options = { expirationTtl: seconds };
+      if (metadata) options.metadata = metadata;
+      await env.GUARD.put(key, value, options);
+      return;
+    } catch (err) {
+      logError('kv write, kept in memory', err);
+    }
+  } else if (spent.warnedMinute !== spent.minute) {
+    spent.warnedMinute = spent.minute;
+    log({
+      event: 'budget', severity: 'WARN', reason: 'KV write budget reached, counting in memory',
+      writesThisMinute: spent.inMinute, writesToday: spent.inDay,
+    });
+  }
+  memoryPut(key, value, seconds);
+}
+
+async function load(env, key) {
+  return memoryGet(key) ?? await env.GUARD.get(key);
 }
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-async function alertOut(env, ctx, event) {
-  console.log(JSON.stringify(event));
+// ---- Logs ------------------------------------------------------------------------------------
+// Every line the Worker logs is one JSON object that starts with the same three fields, so a log
+// tool can pick the lines out with one filter: app ("astopper01"), event ("flag", "summary",
+// "budget" or "error") and time. Returns the object that was logged.
+function log(fields) {
+  const line = { app: 'astopper01', event: fields.event, time: new Date().toISOString(), ...fields };
+  console.log(JSON.stringify(line));
+  return line;
+}
+
+function toWebhook(env, ctx, text, event) {
   if (!env.ALERT_WEBHOOK) return;
-  const text = `AStopper01 [${event.severity}] ${event.reason}: ${event.visitor} ` +
-    `${event.method} ${event.path} (ASN ${event.asn}, ${event.country}) mode=${event.mode}`;
   ctx.waitUntil(fetch(env.ALERT_WEBHOOK, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -97,82 +455,253 @@ async function alertOut(env, ctx, event) {
   }).catch(() => {}));
 }
 
+function alertOut(env, ctx, event) {
+  toWebhook(env, ctx, `AStopper01 [${event.severity}] ${event.reason}: ${event.visitor} ` +
+    `${event.method} ${event.path} (ASN ${event.asn}, ${event.country}) mode=${event.mode}`, event);
+}
+
+// ---- Daily summary ---------------------------------------------------------------------------
+// A flag record disappears when the block ends, so a day's flags could not be counted afterwards.
+// Each flag therefore also leaves a small marker that lives two days: "seen:<day>:<visitor>",
+// with what kind of flag it was, the severity, network and country as KV metadata. Once a day the
+// scheduled handler lists yesterday's markers (a list returns the metadata, so no marker is read
+// one by one) and sends the totals to the log and the alert webhook.
+// The marker is one more KV write per flag. It is the first write to be dropped when the write
+// budget runs low, and a flag kept in memory leaves none, so on a very busy day the summary
+// counts too few. DAILY_SUMMARY = "off" stops both the markers and the summary.
+const SUMMARY_PAGES = 5; // at most 5,000 markers are counted
+
+const summaryOn = env => (env.DAILY_SUMMARY || 'on').toLowerCase() !== 'off';
+const dayOf = ms => new Date(ms).toISOString().slice(0, 10);
+
+function flagKind(reason) {
+  if (reason.startsWith('used ')) return 'bait used';
+  if (reason.startsWith('opened decoy')) return 'decoy opened';
+  if (/same network|several addresses/.test(reason)) return 'linked to an earlier client';
+  return 'strikes';
+}
+
+function top(counts, n) {
+  return Object.entries(counts).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, n);
+}
+
+async function dailySummary(env, day) {
+  const bySeverity = {}, byKind = {}, byNetwork = {}, byCountry = {};
+  let flagged = 0, cursor, complete = false;
+  for (let page = 0; page < SUMMARY_PAGES && !complete; page++) {
+    const res = await env.GUARD.list({ prefix: `seen:${day}:`, cursor });
+    for (const key of res.keys) {
+      const m = key.metadata || {};
+      flagged++;
+      const add = (counts, name) => { counts[name || 'n/a'] = (counts[name || 'n/a'] || 0) + 1; };
+      add(bySeverity, m.s);
+      add(byKind, m.k);
+      add(byNetwork, m.a == null ? null : 'AS' + m.a);
+      add(byCountry, m.c);
+    }
+    complete = res.list_complete !== false;
+    cursor = res.cursor;
+  }
+  return {
+    event: 'summary', severity: 'INFO', reason: 'daily summary', day, flagged, complete,
+    bySeverity, byKind, topNetworks: top(byNetwork, 5), topCountries: top(byCountry, 5),
+    mode: env.MODE || 'shadow',
+  };
+}
+
+// Wording: flags are "suspicious automation". The Worker cannot know who or what is behind it.
+function summaryText(s) {
+  const list = pairs => pairs.map(([name, n]) => `${name} ${n}`).join(', ');
+  if (!s.flagged) return `AStopper01 daily summary for ${s.day}: no visitor flagged. mode=${s.mode}`;
+  return `AStopper01 daily summary for ${s.day}: ${s.flagged}${s.complete ? '' : ' or more'} ` +
+    `visitor${s.flagged === 1 ? '' : 's'} flagged as suspicious automation ` +
+    `(${list(top(s.bySeverity, 5))}). By kind: ${list(top(s.byKind, 5))}. ` +
+    `Top networks: ${list(s.topNetworks)}. Top countries: ${list(s.topCountries)}. mode=${s.mode}`;
+}
+
 async function flag(env, ctx, req, visitor, reason, severity, seconds) {
   const url = new URL(req.url);
   const event = {
-    time: new Date().toISOString(), visitor, reason, severity,
+    app: 'astopper01', event: 'flag', time: new Date().toISOString(), visitor, reason, severity,
     method: req.method, path: url.pathname,
     ua: (req.headers.get('user-agent') || '').slice(0, 200),
     asn: req.cf?.asn ?? 'n/a', country: req.cf?.country ?? 'n/a',
     mode: env.MODE || 'shadow',
   };
-  await env.GUARD.put('block:' + visitor, JSON.stringify(event), { expirationTtl: seconds });
-  await alertOut(env, ctx, event);
+  const fp = await fingerprint(req, env);
+  if (fp) event.fingerprint = fp;
+  await store(env, 'block:' + visitor, JSON.stringify(event), seconds);
+  // Remember the client, so a strike from the same client at a new address flags at once.
+  if (fp) await store(env, 'fp:' + fp, visitor, seconds, 0.5);
+  if (summaryOn(env)) {
+    await store(env, `seen:${event.time.slice(0, 10)}:${visitor}`, '1', 60 * 60 * 48, 0.5,
+      { k: flagKind(reason), s: severity, a: req.cf?.asn ?? null, c: req.cf?.country ?? null });
+  }
+  console.log(JSON.stringify(event));
+  alertOut(env, ctx, event);
+}
+
+const PASS = 'pass';             // send to the origin, do not count strikes
+const PASS_AND_COUNT = 'count';  // send to the origin, then count scanner-style misses
+
+function logError(where, err) {
+  log({
+    event: 'error', severity: 'ERROR', reason: 'guard failed open', where,
+    error: String(err && err.message || err).slice(0, 200),
+  });
+}
+
+// Decides what to do before the origin is contacted. Returns a Response to answer directly,
+// or PASS / PASS_AND_COUNT. May throw (KV outage, missing secret); the caller then fails open.
+async function guard(req, env, ctx, visitor, ip, path) {
+  const url = new URL(req.url);
+  const blockMode = (env.MODE || 'shadow') === 'block';
+  const base = parseInt(env.BLOCK_SECONDS || '3600', 10);
+  const tarpit = parseInt(env.TARPIT_MS || '3000', 10);
+  const allow = (env.ALLOW_IPS || '').split(',').map(s => s.trim()).filter(Boolean);
+
+  if (allow.includes(ip)) return PASS;
+
+  // 1. Already flagged?
+  if (await load(env, 'block:' + visitor)) {
+    if (blockMode) {
+      await sleep(tarpit);
+      return new Response('Forbidden', { status: 403 });
+    }
+    return PASS; // shadow mode: watch, do not block
+  }
+
+  // 2. Is someone using bait we handed out earlier (key or password)? Check URL, headers and
+  //    small bodies, so a bait password sent to any real sign-in form or API is caught.
+  const auth = req.headers.get('authorization') || '';
+  let haystack = url.search + ' ' + auth + ' ' + basicAuth(auth) + ' ' +
+    (req.headers.get('x-api-key') || '') + ' ' +
+    (req.headers.get('cookie') || '');
+  const len = parseInt(req.headers.get('content-length') || '0', 10);
+  if (req.method !== 'GET' && req.method !== 'HEAD' && len > 0 && len < 8192) {
+    haystack += ' ' + await req.clone().text();
+  }
+  const used = await findBait(env.HONEY_SECRET, haystack);
+  if (used) {
+    const origin = await load(env, 'bait:' + used.ref) ||
+      (used.legacyKey ? await load(env, used.legacyKey) : null); // keys handed out by older versions
+    await flag(env, ctx, req, visitor,
+      `used ${used.what} (first handed to ${origin || 'unknown'})`, 'HIGH', base * 24);
+    await sleep(tarpit);
+    return new Response(blockMode ? 'Forbidden' : 'Unauthorized', { status: blockMode ? 403 : 401 });
+  }
+
+  // 3. Decoy path: hand out fresh bait, flag, answer slowly.
+  const honey = honeyPaths(env).includes(path);
+  const kind = DECOYS[path] || (honey ? 'login' : undefined);
+  if (kind) {
+    const fresh = NO_BAIT.has(kind) ? {} : await mintBait(env.HONEY_SECRET);
+    if (fresh.ref) await store(env, 'bait:' + fresh.ref, visitor, 60 * 60 * 24 * 30);
+    await flag(env, ctx, req, visitor,
+      honey ? 'opened decoy listed in robots.txt or a hidden link' : 'opened decoy', 'MEDIUM', base);
+    await sleep(tarpit);
+    const repo = NO_BAIT.has(kind) && kind !== 'head' ? await fakeRepo(env.HONEY_SECRET) : null;
+    const [body, type] = bait(kind, fresh, env.BAIT_USER || 'svc_deploy', repo,
+      await siteFiller(env.HONEY_SECRET));
+    return new Response(body, { status: 200, headers: { 'content-type': type, 'cache-control': 'no-store' } });
+  }
+
+  return PASS_AND_COUNT;
+}
+
+// 4. Count scanner-style misses, self-named attack tools, localhost claims on refused requests,
+//    URLs that point at a cloud metadata service, and trouble on the owner's sensitive routes.
+async function countStrike(req, env, ctx, visitor, path, status) {
+  const url = new URL(req.url);
+  const target = decoded(url.pathname + url.search);
+  const ua = decoded(req.headers.get('user-agent') || '');
+  const namedTool = TOOL_UA.test(ua) || TOOL_NAME.test(ua) || TOOL_PATH.test(target) ||
+    (status >= 400 && status < 500 && TOOL_NAME.test(target));
+  const metadata = METADATA_ADDR.test(target);
+  const probe = (status === 404 || status === 403) && PROBE.test(path);
+  const spoof = (status === 401 || status === 403) && claimsLoopback(req);
+  const sensitive = isSensitive(env, path);
+  const refused = sensitive && (status === 401 || status === 403);
+  const retried = sensitive && changedRetry(req, visitor, path, status);
+  if (!namedTool && !probe && !spoof && !metadata && !refused && !retried) return;
+  const k = 'strikes:' + visitor;
+  const n = parseInt((await load(env, k)) || '0', 10) + 1;
+  const limit = parseInt(env.STRIKE_LIMIT || '3', 10);
+  const block = parseInt(env.BLOCK_SECONDS || '3600', 10);
+
+  // The same client seen from other addresses. The shared count lives in memory only, so it
+  // costs no KV write; a flagged client's fingerprint is looked up only when a strike happens.
+  const fp = await fingerprint(req, env);
+  let flaggedAs = null;
+  let shared = 0;
+  if (fp) {
+    shared = parseInt(memoryGet('fpstrikes:' + fp) || '0', 10) + 1;
+    memoryPut('fpstrikes:' + fp, String(shared), 600);
+    if (n < limit) flaggedAs = await load(env, 'fp:' + fp);
+    if (flaggedAs === visitor) flaggedAs = null;
+  }
+  if (flaggedAs) {
+    await flag(env, ctx, req, visitor,
+      `strike from a new address by the same network and client as flagged visitor ${flaggedAs}`, 'MEDIUM', block);
+  } else if (n < limit && shared >= limit * 2) {
+    await flag(env, ctx, req, visitor,
+      `${shared} strikes spread over several addresses of one network by the same client`, 'MEDIUM', block);
+  } else if (n >= limit) {
+    const what = metadata ? 'strikes, the last one a URL pointing at a cloud metadata service'
+      : spoof ? 'strikes, the last one a claim to be localhost to get past a refusal'
+      : namedTool ? 'requests from a self-named attack tool or probes'
+      : refused ? 'strikes, the last one a refused request to a route marked sensitive'
+      : retried ? 'strikes, the last one a changed retry after an error on a route marked sensitive'
+      : 'probes for sensitive paths';
+    await flag(env, ctx, req, visitor, `${n} ${what}`, 'MEDIUM', block);
+  } else {
+    await store(env, k, String(n), 600, 0.5);
+  }
 }
 
 export default {
   async fetch(req, env, ctx) {
-    const url = new URL(req.url);
-    const path = url.pathname.toLowerCase().replace(/\/+$/, '') || '/';
+    const path = new URL(req.url).pathname.toLowerCase().replace(/\/+$/, '') || '/';
     const ip = req.headers.get('cf-connecting-ip') || '0.0.0.0';
     const visitor = visitorKey(ip);
-    const blockMode = (env.MODE || 'shadow') === 'block';
-    const base = parseInt(env.BLOCK_SECONDS || '3600', 10);
-    const tarpit = parseInt(env.TARPIT_MS || '3000', 10);
-    const allow = (env.ALLOW_IPS || '').split(',').map(s => s.trim()).filter(Boolean);
 
-    if (allow.includes(ip)) return fetch(req);
-
-    // 1. Already flagged?
-    if (await env.GUARD.get('block:' + visitor)) {
-      if (blockMode) {
-        await sleep(tarpit);
-        return new Response('Forbidden', { status: 403 });
-      }
-      return fetch(req); // shadow mode: watch, do not block
+    // Fail open: a broken guard must never take the site down with it.
+    let verdict;
+    try {
+      verdict = await guard(req, env, ctx, visitor, ip, path);
+    } catch (err) {
+      logError('guard', err);
+      verdict = PASS;
     }
+    if (verdict instanceof Response) return verdict;
 
-    // 2. Is someone using bait we handed out earlier? Check URL, headers and small bodies.
-    let haystack = url.search + ' ' +
-      (req.headers.get('authorization') || '') + ' ' +
-      (req.headers.get('x-api-key') || '') + ' ' +
-      (req.headers.get('cookie') || '');
-    const len = parseInt(req.headers.get('content-length') || '0', 10);
-    if (req.method !== 'GET' && req.method !== 'HEAD' && len > 0 && len < 8192) {
-      haystack += ' ' + await req.clone().text();
-    }
-    const used = await findToken(env.HONEY_SECRET, haystack);
-    if (used) {
-      const origin = await env.GUARD.get('tok:' + used);
-      await flag(env, ctx, req, visitor,
-        `used planted key (first handed to ${origin || 'unknown'})`, 'HIGH', base * 24);
-      await sleep(tarpit);
-      return new Response(blockMode ? 'Forbidden' : 'Unauthorized', { status: blockMode ? 403 : 401 });
-    }
-
-    // 3. Decoy path: hand out fresh bait, flag, answer slowly.
-    const kind = DECOYS[path];
-    if (kind) {
-      const token = await mintToken(env.HONEY_SECRET);
-      await env.GUARD.put('tok:' + token, visitor, { expirationTtl: 60 * 60 * 24 * 30 });
-      await flag(env, ctx, req, visitor, 'opened decoy', 'MEDIUM', base);
-      await sleep(tarpit);
-      const [body, type] = bait(kind, token);
-      return new Response(body, { status: 200, headers: { 'content-type': type, 'cache-control': 'no-store' } });
-    }
-
-    // 4. Real traffic goes to the origin. Count scanner-style misses.
+    // Real traffic goes to the origin, exactly once. Errors from the origin itself are not ours to hide.
     const res = await fetch(req);
-    if ((res.status === 404 || res.status === 403) && PROBE.test(path)) {
-      const k = 'strikes:' + visitor;
-      const n = parseInt((await env.GUARD.get(k)) || '0', 10) + 1;
-      const limit = parseInt(env.STRIKE_LIMIT || '3', 10);
-      if (n >= limit) {
-        await flag(env, ctx, req, visitor, `${n} probes for sensitive paths`, 'MEDIUM', base);
-      } else {
-        await env.GUARD.put(k, String(n), { expirationTtl: 600 });
+    if (verdict === PASS_AND_COUNT) {
+      try {
+        await countStrike(req, env, ctx, visitor, path, res.status);
+      } catch (err) {
+        logError('strikes', err);
       }
     }
-    return res;
+    // Honey hints are an extra; if adding them fails the origin's answer goes out unchanged.
+    try {
+      return await addHints(req, env, path, res);
+    } catch (err) {
+      logError('hints', err);
+      return res;
+    }
+  },
+
+  // Runs on the cron trigger in wrangler.toml, shortly after midnight UTC, and reports the day
+  // that has just ended. A failure here is logged and touches nothing else.
+  async scheduled(event, env, ctx) {
+    if (!summaryOn(env)) return;
+    try {
+      const summary = log(await dailySummary(env, dayOf((event.scheduledTime || Date.now()) - 86400000)));
+      toWebhook(env, ctx, summaryText(summary), summary);
+    } catch (err) {
+      logError('summary', err);
+    }
   },
 };

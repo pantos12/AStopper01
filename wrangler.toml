@@ -8,6 +8,10 @@ routes = [{ pattern = "example.com/*", zone_name = "example.com" }]
 # Create with: npx wrangler kv namespace create GUARD   then paste the id here.
 kv_namespaces = [{ binding = "GUARD", id = "PASTE_KV_NAMESPACE_ID" }]
 
+# Runs the daily summary shortly after midnight UTC (logged, and sent to ALERT_WEBHOOK if set).
+[triggers]
+crons = ["10 0 * * *"]
+
 [vars]
 MODE = "shadow"          # "shadow" logs only, "block" returns 403 to flagged visitors
 BLOCK_SECONDS = "3600"   # block length after a decoy hit; planted-key use blocks 24x longer
@@ -15,5 +19,13 @@ STRIKE_LIMIT = "3"       # scanner-style 404s within 10 minutes before flagging
 TARPIT_MS = "3000"       # delay added to every answer a flagged visitor gets
 ALLOW_IPS = ""           # comma-separated IPs of your own scanners and monitors
 ALERT_WEBHOOK = ""       # Slack or Teams incoming-webhook URL (optional)
+DAILY_SUMMARY = "on"     # "off" stops the daily summary and the one extra KV write per flag it needs
+KV_WRITES_PER_MINUTE = "20"  # cap on KV writes per minute; past it the guard counts in memory
+KV_WRITES_PER_DAY = "800"     # cap on KV writes per day (free plan allows 1,000)
+BAIT_USER = "svc_deploy"      # user name shown next to the bait password; pick one no real account uses
+HONEY_HINTS = "robots"        # "robots" lists honey paths in robots.txt; "all" also adds a hidden link to HTML pages; "off" changes nothing
+HONEY_PATHS = "/internal/admin,/backup.sql,/api/v1/admin/keys"  # decoy paths to advertise; use ones that fit your site and that nothing real uses
+IDENTITY = "on"               # "on" links strikes across addresses by network and client fingerprint; "off" uses the address alone
+SENSITIVE_PATHS = ""          # your own sensitive routes, e.g. "/api/users,/api/export,/admin/api/*"; a refusal or a changed retry after an error there is a strike. Not for sign-in pages
 
 # Secret, set once with hidden input:  npx wrangler secret put HONEY_SECRET

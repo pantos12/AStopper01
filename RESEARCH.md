@@ -1,0 +1,513 @@
+# Research log
+
+Notes from the automatic hardening runs. Everything here is paraphrased from public sources and
+treated as untrusted leads: ideas only, defensive only, no code or indicators copied into the Worker
+beyond generic patterns.
+
+## 2026-12-18 (first run)
+
+What was new (no earlier entry, so this covers mid-November to mid-December 2026):
+
+- **Behaviour outlasts strings.** Elastic and Microsoft both say the durable signal is what is asked
+  for and how fast, not the address or the user-agent. After a block, ARTEX and CyberStrikeAI come
+  back from new proxies with new user-agents, and ARTEX tells its workers a 404 is not the end of an
+  attempt. This supports AStopper01's planted-key and strike design and raises the priority of
+  identity that is not IP-only.
+  [Elastic](https://www.elastic.co/security-labs/threat-command/agentic-offensive-frameworks-detection-artex),
+  [Microsoft](https://www.microsoft.com/en-us/security/blog/2026/11/25/what-defenders-need-to-know-artex-agentic-ai-framework-threat-actors-abuse/)
+- **Default builds still name themselves.** Many observed user-agents contain the framework name or
+  a helper name (artex-verify, artex-enrich, spa-api-recon, pentest-recon, norma). Renamed forks
+  drop them, so they are a cheap extra signal only.
+  [ThreatDefence](https://threatdefence.com/article/artex-agentic-attack-framework-detection-hunting),
+  [Wiz](https://www.wiz.io/blog/agentic-attacks-artex-offensive-ai-frameworks)
+- **The "not-found canary".** Before mapping a site the agents ask for an invented path
+  (zzz-nonexistent..., zz-notexist...) to learn what a 404 looks like, often right after fetching
+  API documentation such as a swagger/openapi page. Reported by Wiz, Eye Security and ThreatDefence
+  (same links, plus [SOC Prime](https://socprime.com/blog/artex-detection-hunting-the-ai-pentest-framework-turned-attack-platform/)).
+- **Decoys work, and attackers are adapting.** The Cloud Security Alliance note (2 Dec) collects
+  evidence that agents chase fake secrets and burn budget in tarpits, and recommends honeytokens in
+  .env files and "fake win" answers. It also describes a fork (ARTEX-ymh) that recognises stock
+  honeypot banners, wraps target content as untrusted data, and marks a host as a tarpit after
+  about 40 fetches. Lesson: bait must look like the real stack, not like a well-known example.
+  [CSA](https://labs.cloudsecurityalliance.org/research/csa-research-note-artex-counter-exploitation-deception-20261/),
+  [r/blueteamsec thread](https://www.reddit.com/r/blueteamsec/comments/1xnzeda/artex_fork_learns_to_spot_honeypots/) (title and summary only; page could not be read)
+- **Mixed clients from one address.** Elastic's hunt counts how many kinds of client (curl, Python,
+  browser, cloud CLI) one address uses within a minute; three or more with a burst is unusual.
+- **On X:** NebuSec open-sourced "ArtexPot", decoys that run code back on the attacking agent
+  ([post](https://x.com/nebusecurity/status/2127570634519826563)); Armorer announced adaptive decoys
+  that held ARTEX for over a day ([post](https://x.com/begimher/status/2132855497669963982)).
+  **ArtexPot-style hack-back is deliberately not adopted**: it is offensive, and CSA notes it is
+  likely unlawful in many places. Only the passive lesson (agents follow convincing lures) is used.
+
+What changed because of it:
+
+- **Fail open** (backlog item 1): any KV or internal error now sends the request to the origin
+  instead of returning an error; the origin is contacted exactly once.
+- **Self-named attack tools and not-found canaries count as strikes**: a request whose user-agent
+  names a framework or helper is one strike regardless of path; invented "nonexistent" probe paths
+  that 404 are strikes too. Three strikes flag as before.
+- Tests: 14 -> 23, all passing.
+
+## 2026-12-18 (second run, 05:55 UTC)
+
+What was new since the first entry (a few hours earlier, so little; 7 lookups):
+
+- **Probe volume is far above the free KV allowance.** A practitioner who ran ARTEX, Cairn and
+  CyberStrikeAI against their own decoy APIs logged about 31,000 probes over three runs; Cairn alone
+  sent roughly 20,000 in under six minutes, including thousands of login attempts. At one KV write
+  per strike that would exhaust a 1,000-writes-a-day plan in seconds.
+  [r/AusCyber post](https://www.reddit.com/r/AusCyber/comments/1yl8wtv/i_livetested_artex_cairn_and_cyberstrikeai/)
+  (the author sells a related product; treated as one person's lab data)
+- **Localhost claims to get past a refusal.** The same test saw an agent answer a 403 by resending
+  with a forwarded-for header set to the loopback address.
+- **Agents read machine-facing documents first.** All three frameworks fetched the OpenAPI
+  document, `llms.txt` and well-known files almost at once, and used hints in error messages to
+  fix their next request. Prompt-injection traps did nothing, because current harnesses fence off
+  what a target says as untrusted. Supports the honey-path backlog item; `llms.txt` added to it.
+- **Canaries still fire early; passive detection alone buys minutes.** A summary of Tracebit's
+  2026 range studies reports that ARTEX-fork runs touched a decoy credential in every run, usually
+  within five minutes, while slow or misleading static decoys (not model-driven ones) cut what
+  agents achieved. It also notes that cautious forks which look for honeypots become easier to
+  mislead with static notes. Useful for later "fake win" work: keep delay traps static and cheap.
+  [AgentsPulse summary](https://agentspulse.github.io/tutorials/canary-credentials-slow-ai-attacks/)
+  (secondary source with affiliate links; Tracebit originals not read this run)
+- **Decoy links people never see.** An X post on rebuilding defences says attackers in one ARTEX
+  intrusion went for real edge services and ignored isolated decoys, and recommends bait inside
+  the real site instead. [post](https://x.com/ResilientCyber/status/2132846301632983542)
+  (search snippet only). The X search itself returned nothing new.
+- **Seen and not adopted:** more hack-back material (ArtexPot explainers, a script claiming to shut
+  an agent down remotely on r/netsec). Offensive; stays rejected.
+- ThreatDefence published a rules-and-decoys repository
+  ([GitHub](https://github.com/ThreatDefence/agentic-attack-detections)); listing only, not read,
+  nothing copied.
+
+What changed because of it:
+
+- **KV write budget** (backlog item 2): writes are capped per minute and per day
+  (`KV_WRITES_PER_MINUTE` 20, `KV_WRITES_PER_DAY` 800). Past the cap, or when KV refuses a write,
+  flags, bait keys and strikes are kept in the Worker instance's memory, so blocking continues.
+  Strike counters stop at half the budget so flags keep priority. Limits: memory and counters are
+  per instance, so the cap is approximate and memory-only flags are not shared.
+- **Localhost claim as a strike**: a request the origin answers with 401 or 403 that carries a
+  loopback address in a client-source header counts as one strike.
+- Tests: 23 -> 40, all passing.
+
+## 2026-12-18 (third run, 10:55 UTC)
+
+What was new since the second entry (five hours earlier; 6 lookups, mostly older write-ups not
+read before):
+
+- **Self-naming is wider than the list in the Worker.** Harness hunted a month of customer API
+  traffic and found clients naming themselves with the framework name directly followed by letters
+  (a "bot" or "probe" suffix), disguised spellings with a digit swapped in, and the URL-encoded
+  form. They match the name only at the start of a word, because a plain substring search hits
+  ordinary words and shop names. They also saw the agents' own task folder appear inside request
+  paths. Their caveat stands here too: anyone can type any name, so it is a lead, not proof.
+  [Harness](https://www.harness.io/blog/an-artex-threat-hunt-across-customer-api-traffic)
+- **Three quiet requests can matter more than a burst.** In the same hunt, three refused requests
+  to a user-listing endpoint were the most interesting finding and would be missed by counting
+  volume. Sensitive-route awareness is a later idea (backlog).
+- **UK NCSC guidance** (updated 3 Dec) describes agent traffic as bursts with short pauses, a wide
+  spread of endpoints and parameters including nonsense variants, and raised error rates; says IP
+  blocking is weak because agents rotate proxies; says agents read every error message, so errors
+  should give nothing away; and recommends honeytokens, tripwires, tarpits and fake successes to
+  use up an agent's attempt budget.
+  [NCSC](https://www.ncsc.gov.uk/blogs/familiar-weaknesses-exploited-faster-defending-against-agentic-cyber-attacks)
+- **Scale** (search snippet only, article not read): Trellix cites Shadowserver counting about
+  4,200 exposed framework instances on 23 Nov and over 10,000 honeypot events from 80-plus
+  fingerprinted addresses in two weeks.
+  [Trellix](https://www.trellix.com/blogs/research/artex-and-the-rise-of-agentic-ai-exploitation-frameworks/)
+- **Unique decoys** (search snippet only): ThreatDefence's guide cites two papers, one where
+  planted fake secrets were reported as real by ARTEX in a quarter of tasks, one where a prompt
+  change let an AI tester spot well-known honeypot products almost every time. Same lesson as the
+  CSA note: bait must not look like a known product.
+  [ThreatDefence](https://threatdefence.com/article/agentic-ai-attack-protection-exposure-decoys-detection)
+- X search for the last three days and a Reddit search for the last week returned nothing.
+
+What changed because of it:
+
+- **Bait credentials** (backlog item 3): every decoy `.env`, SQL dump and fake login page now also
+  carries a user name and a per-visitor password. The password is recognised by a checksum, like
+  the bait key, and has no fixed prefix. Sending it anywhere the Worker can read (form or JSON body
+  under 8 KB, query string, Basic sign-in header), with any user name, flags the sender for 24x the
+  normal block time and names the visitor who first received it. Key and password share one KV
+  record, so a decoy hit still costs two writes. Choices made: default user name `svc_deploy`
+  (`BAIT_USER` var added to wrangler.toml); at most 8 look-alike strings are checked per request.
+- **Wider tool-name match**: the framework name at the start of a word with any suffix, two
+  disguised spellings and the URL-encoded form now count; a request path or query naming the
+  agents' working folder is a strike whatever the origin answers.
+- README: removed a duplicated fail-open line.
+- Tests: 40 -> 57, all passing.
+
+## 2026-12-18 (fourth run, 15:55 UTC)
+
+What was new since the third entry (five hours earlier; 7 lookups, two primary reports read in
+full for the first time):
+
+- **Shadowserver's honeypot numbers, read in full.** Almost every request from fingerprinted
+  framework addresses carried a browser-like user-agent, many spoofed; the rest were stock curl,
+  Python, Go and aiohttp clients. About six in ten addresses tried to relay traffic through the
+  sensor to other hosts. Roughly one in ten went for credentials: `.env` files (sometimes through
+  path traversal), Git metadata, default logins, and credential files of AI coding assistants. A
+  smaller group probed AI and automation services (model-listing endpoints, MCP endpoints, n8n,
+  Dify, Flowise, MLflow). Most addresses worked in short bursts of dozens of requests a minute.
+  Confirms that names in the user-agent are a minor signal and decoy `.env`/Git files the right
+  bait. [Shadowserver](https://www.shadowserver.org/news/agentic-ai-attack-frameworks-in-the-wild-what-our-scans-and-honeypots-show/)
+- **A Cairn agent against a real platform.** The Cloud Security Alliance note on the Perplexity
+  disclosure (2 Dec) describes two weeks of probing: about 28,000 guessed API routes, thousands of
+  storage lookups for files such as `.env.production` and `.aws/credentials` (both already decoys
+  here), and repeated attempts to make link-fetching features reach the cloud metadata address,
+  including hexadecimal and decimal spellings, redirects and DNS tricks. When command-line clients
+  were refused it switched to a scripted Chromium, and it opened a new account each time a
+  per-account limit hit, so per-identity counters each saw little. No obstacle made it give up.
+  [CSA](https://labs.cloudsecurityalliance.org/research/csa-research-note-cairn-autonomous-agent-credential-harvesti/)
+- **Renamed forks are the norm.** Spectrum counted 47 ARTEX variants and dozens of consoles under
+  other names (ScopeWeaver, AntiFox and many one-offs), plus builds matching no public release.
+  Supports treating tool names as a lead only; their user-agent list adds nothing beyond what is
+  already matched. [Spectrum](https://www.spectrum.security/blog/offensive-ai-tools-in-the-wild)
+  (first part read; the fingerprint catalogue concerns attacker consoles, not target-side traffic)
+- **Reddit, titles only:** two r/cybersecurity threads this week on wasting agents' time with
+  elaborate fake environments ([one](https://www.reddit.com/r/cybersecurity/comments/1yn6l1v/honeypot_microverse_gpu_cluster_for_artex_to/),
+  [two](https://www.reddit.com/r/cybersecurity/comments/1ykcsiy/aipowered_cyberattacks_can_be_disrupted_by_tetris/)).
+  Same direction as the "fake win" backlog idea; not read, nothing taken.
+- X search for 15 to 18 December returned nothing.
+- **Seen and not adopted:** ArtexPot coverage again (hack-back; stays rejected).
+
+What changed because of it:
+
+- **Honey paths in robots.txt and a hidden link** (backlog item 4). Choices made:
+  - Default `HONEY_HINTS = "robots"`: the Worker adds a `User-agent: *` group with `Disallow`
+    lines for the honey paths to the site's `robots.txt`; if the site has none (404) it serves a
+    small one. Other answers (errors, HTML soft-404s, HEAD) are left alone.
+  - The hidden link is opt-in (`"all"`), because it changes every HTML page. It uses the `hidden`
+    attribute, `rel="nofollow"`, and is out of the tab order and of screen readers.
+  - `HONEY_PATHS` (default `/internal/admin,/backup.sql,/api/v1/admin/keys`) lets each site use
+    its own; paths not already decoys get the fake sign-in page. Only plain path characters are
+    accepted, at most ten. `"off"` leaves all answers untouched.
+  - If adding a hint fails, the origin's answer goes out unchanged. No KV writes are added.
+- **Metadata-address strike**: a URL (path or query, decoded) containing a cloud metadata address,
+  plain, hexadecimal or decimal, counts as one strike whatever the origin answers.
+- AntiFox (an ARTEX fork named by Shadowserver) added to the self-named tool match.
+- Tests: 57 -> 82, all passing.
+
+## 2026-12-18 (fifth run, 20:55 UTC)
+
+What was new since the fourth entry (five hours earlier; 9 lookups, very little new):
+
+- **A detection summary with concrete numbers.** CyberLearner's overview of offensive AI agents
+  (updated 12 Dec, not read before) restates Elastic's hunt as a threshold: one outside address
+  sending 20 or more requests with three or more kinds of client inside a minute. It also lists
+  default client names for HexStrike and CyberStrikeAI (both already matched here) and stresses
+  that most traffic uses ordinary browser, curl or Python strings, so no match means nothing. Its
+  response advice: after blocking an address, revoke the sessions and tokens it obtained, because
+  a block does not end a session the agent already holds. Secondary source; the second half of
+  the article is a how-to for building such agents and was not used.
+  [CyberLearner](https://cyberlearner.org/blog/the-art-of-offensive-ai)
+- **Daylight published a defender's guide** (17 Dec). Only the landing page was readable (the
+  guide is a gated PDF, not fetched). Its outline matches this project's direction: remove the
+  hints agents plan from (API documents, source maps), put canaries where agents look, give
+  agents no useful feedback (generic errors, decoys, tarpits), and detect by rhythm instead of by
+  user-agent or address. [Daylight](https://daylight.ai/resources/artex-defenders-guide)
+- **Headlines only:** a threat-intel digest says Unit 42 has tied an extortion group to ARTEX
+  ([MaxwellCTI digest](https://buttondown.com/WiseGuru/archive/the-executive-by-maxwellcti-digest-december-17/));
+  CrowdStrike lists a 9 Dec post on ARTEX for security leaders
+  ([link](https://www.crowdstrike.com/en-us/blog/rise-of-artex-how-security-leaders-must-respond/)).
+  Neither read; nothing taken.
+- X search for 17 to 18 December returned nothing. The Reddit search for the past week returned
+  only unrelated posts.
+
+What changed because of it (no new research finding drove this run; the top open backlog item
+was taken, which earlier Elastic and NCSC notes on proxy rotation already supported):
+
+- **Stronger visitor identity** (backlog item 5). A fingerprint is built from the network (ASN),
+  user-agent, the set of header names, language and encoding headers, and TLS version, cipher and
+  HTTP version, and stored only as a keyed hash. Choices made:
+  - A Worker cannot see header order, so the set of header names is used, leaving out headers
+    that change from request to request (cookies, referer, forwarded-for and similar).
+  - The fingerprint is never blocked on its own, since many innocent visitors share one. It
+    does two things: strikes add up across addresses with the same fingerprint (flag at twice
+    `STRIKE_LIMIT`, counted in memory, no KV write), and once a client is flagged, a single
+    strike from the same fingerprint at a new address flags that address and names the first.
+  - Cost: one extra KV write per flag (a decoy hit is now three writes) and one extra read per
+    strike. Ordinary requests cost nothing extra.
+  - `IDENTITY = "off"` (new var in wrangler.toml, default "on") restores address-only behaviour.
+    With no ASN on the request the Worker behaves as before.
+  - Limit: a client that changes network or user-agent between requests is not linked.
+- Tests: 82 -> 99, all passing.
+
+## 2026-12-19 (sixth run, 00:55 UTC)
+
+What was new since the fifth entry (four hours earlier; 7 lookups, two reports read for the first
+time):
+
+- **Four agent-driven break-ins, from the victims' side.** HarfangLab investigated four Linux
+  server intrusions it attributes to AI agents (framework unknown). On one site the agent found
+  an exposed Git folder three seconds after its first request, downloaded the whole repository in
+  under half a minute and was requesting paths known only from the source code a minute later. On
+  another it noticed a debug profiler within forty seconds. Commands came every few seconds, in
+  batches, with pauses before each new step. The agents searched stolen files for AI-provider keys
+  by their well-known prefixes and for environment variables named after AI providers, and checked
+  which security products were present. Lesson for this project: Git metadata is among the very
+  first things asked for, so every common Git path should be a tripwire, and bait is most likely
+  to be picked up when it has the shape agents search for.
+  [HarfangLab](https://harfanglab.io/insidethelab/same-techniques-new-tempo-lessons-from-ai-driven-intrusions/)
+  (first two thirds read)
+- **A sober view of behavioural signals.** CYFIRMA's review of public reporting (17 Dec) says no
+  behavioural sign has been shown to be unique to AI agents: bursts, retries with changes and
+  repeated discovery also come from fuzzers and ordinary scanners, and names in user-agents decay
+  fastest because the operator can change them in seconds. It recommends unique decoy credentials
+  that no real process needs, labelling alerts as suspicious automation and not as "AI detected",
+  and testing detections without a rate threshold because some agents work below one command a
+  minute. It also notes decoys can be recognised. Consistent with how AStopper01 words its alerts
+  and with flagging on bait instead of on speed.
+  [CYFIRMA](https://www.cyfirma.com/research/agentic-ai-behavioural-residue/)
+  (model and detection sections read)
+- **Headlines only, not read:** a Sophos explainer on ARTEX stressing behaviour over signatures
+  ([link](https://www.sophos.com/en-us/cybersecurity-explained/what-is-artex)); Okta naming a
+  state-aligned group using such frameworks against chip makers and media (search snippet).
+- X search for 18 to 19 December returned nothing. The Reddit search for the past week returned
+  only threads already listed, plus one practitioner comment (snippet only) about banning on
+  decoy hits and repeated 401/403/404 answers, which is what the strike counter does.
+- **Seen and not adopted:** the hack-back script on r/netsec again; stays rejected.
+
+What changed because of it:
+
+- **Bait in the shape agents look for, with nothing recognisable** (from "New ideas": make bait
+  less recognisable; also part of backlog item "randomised bait values"). Choices made:
+  - The cloud credentials decoy no longer shows the documentation example key id. Key id and
+    secret are generated per visitor and look like real ones (20 and 40 characters).
+  - The secret carries a hidden checksum instead of a prefix, so it is recognised when it comes
+    back in a URL, header or small body from any address, and the alert names who first got it.
+    It is generated without "+" or "/" so it reads the same in a URL or a form.
+  - The `.env` decoy gains an AI-provider key line built from the same secret, because agents
+    search stolen files for those prefixes. The classic `dg_live_` key stays in the other decoys
+    for now (see backlog).
+  - Cost: no extra KV writes; up to 8 extra checksum calculations on requests that contain
+    40-character strings. Limit: a key tried against the provider itself is never seen here.
+- **`/.git/HEAD` is a decoy.** It answers like a real repository and flags at once. It carries no
+  bait, so it costs one KV write instead of two (three with a fingerprint).
+- Tests: 99 -> 117, all passing.
+
+## 2026-12-19 (seventh run, 05:55 UTC)
+
+What was new since the sixth entry (five hours earlier; 6 lookups, two reports read for the first
+time):
+
+- **A measured test of decoys against ARTEX.** Aikido ran an ARTEX fork on a cheap model against
+  two of its own test apps, with and without decoys served by its in-app firewall. Decoys were
+  given only to addresses already judged to be automated probing, and only on paths the app would
+  have answered with 404, so real pages and real users were untouched. Against a deliberately
+  weak app the agent found about half as many real flaws in an hour. Against a hardened app it
+  ran more than four times as long, sent about fifteen times the requests, and most of the
+  findings in its final report were decoys. The decoys that held it longest were a fake exposed
+  Git folder (the agent kept going as long as the files agreed with what it had seen elsewhere),
+  a fake backup and a challenge page. Sub-agents work in parallel: one brute-forces common
+  paths, which is what trips detection, while others read the home page and its links. Vendor
+  test of the vendor's own product, so the numbers are a direction, not a benchmark.
+  [Aikido test](https://www.aikido.dev/blog/aikido-zen-sidequest-ai-attacker-decoys-testing)
+  (read in full);
+  [Aikido overview](https://www.aikido.dev/blog/deception-technology-history-honeypots)
+  (search summary only)
+- **FBI flash alert, second-hand.** A Netwrix summary (18 Dec) of the November FBI alert lists
+  what agent traffic looks like in logs: short bursts, many failed attempts that each differ a
+  little, the same request repeated by sub-agents, and rapid runs against sign-in and search
+  pages. Server-side signs (new script files, new SSH keys) are outside what a Worker can see.
+  Nothing here contradicts the strike counter; the duplicate-request idea goes to the backlog.
+  [Netwrix](https://netwrix.com/en/resources/blog/artex-ai-fbi-flash-alert/) (read in full; the
+  FBI document itself was not opened)
+- **Headlines only, not read:** Hunt.io's guide to finding the attackers' own servers (useful to
+  network defenders, not to a site-side tripwire)
+  ([link](https://hunt.io/blog/hunting-ai-offensive-frameworks)); a CrowdStrike explainer page
+  on ARTEX ([link](https://www.crowdstrike.com/en-us/cybersecurity-101/artificial-intelligence/artex/)).
+- X search for 18 to 19 December returned nothing. The Reddit search for the past day returned
+  nothing.
+- **Seen and not adopted:** social posts again praising decoys that run code on the attacker's
+  machine; stays rejected. Aikido's challenge page that sometimes rejects correct answers is not
+  taken either: it would need per-request state and could catch a real person.
+
+What changed because of it:
+
+- **The Git decoy is now a whole folder, not two files** (backlog: more Git tripwires). Choices
+  made:
+  - New decoy paths: `/.git/refs/heads/main`, `/.git/refs/remotes/origin/main`,
+    `/.git/ORIG_HEAD`, `/.git/packed-refs`, `/.git/logs/HEAD` and `/.git/logs/refs/heads/main`.
+    Any of them flags at once, like `/.git/HEAD`.
+  - They all name one commit, and agree with the existing `HEAD` and `config` decoys (branch
+    `main`, same remote). The commit id is derived from `HONEY_SECRET`: stable on one site,
+    different on every site, so it cannot be recognised across installs. It points at nothing;
+    no object can be downloaded and no real source is involved.
+  - They carry no bait, so each costs one KV write (two with a fingerprint).
+  - Not done: `/.git/index` and object paths, which need compressed Git objects built in the
+    Worker (backlog, decision for Djuro). A miss on them still counts as a strike.
+  - Limit, unchanged: in shadow mode a flagged visitor's later requests go to the site, so it
+    sees only the first decoy it opens.
+- **README:** a flag does not end a session or token the visitor already has; revoke after a flag.
+- Tests: 117 -> 135, all passing.
+
+## 2026-12-19 (eighth run, 10:55 UTC)
+
+What was new since the seventh entry (five hours earlier; 6 lookups, one report read for the
+first time):
+
+- **AWS guidance on finding and stopping these agents (published 18 Dec).** Three points matter
+  for a site-side tripwire. First, in the incidents AWS's response team worked, the source
+  addresses changed from one incident to the next (rented servers and proxies), so matching
+  addresses missed them; the names the agents use lasted longer. Second, the agents name what
+  they create with `artex` or `artx`, then usually a number and a role, and the same shape shows
+  up in user-agents sent to customers' web applications. The existing user-agent match already
+  caught most of the listed strings but missed the form with a number straight after `artx`.
+  AWS is clear that these are defaults an operator can change: finding one is strong evidence,
+  not finding one proves nothing. Third, the advice to see the activity where it enters and to
+  send edge events to detection tools, which is what consistent logs are for. The rest (cloud
+  account hunting, managed address lists, AWS products) is outside what a Worker in front of a
+  site can do. About a third of the incidents began with a site being made to fetch the cloud
+  metadata address, which the Worker already counts as a strike.
+  [AWS Security Blog](https://aws.amazon.com/blogs/security/how-to-detect-and-defend-against-artex-ai-agent-activity-in-your-aws-environment/)
+  (read in part: the four lessons, the indicator section and the edge section)
+- **Headlines only, not read:** an Aviatrix summary of the same AWS material
+  ([link](https://aviatrix.ai/threat-research-center/artex-ai-agent-aws-agentic-offensive-framework-2026/));
+  a Brandefense summary of a Unit 42 extortion case that began with ARTEX reconnaissance
+  ([link](https://brandefense.io/security-news/inception-cl-cri-1331-artex-reconnaissance/)).
+- X search for 19 December returned nothing. The Reddit search for the past day returned one
+  unrelated thread.
+- **Seen and not adopted:** a video and posts again explaining honeypots that take over the
+  attacking agent; stays rejected. AWS's log queries were read for the pattern only; no code was
+  copied.
+
+What changed because of it:
+
+- **Default names count as a self-named tool.** A user-agent or URL carrying `artex` or `artx`, a
+  number of two or more digits and a role is one strike, like the other self-naming signals.
+  Choices made: in a user-agent it always counts; in a URL only when the site answered with a
+  4xx error, so a real page such as a shop's "Artex 2000" product is never counted. Names
+  without a number (`artex-proof`) are left out of the URL check as too close to ordinary words;
+  in a user-agent the older match already catches them. Request bodies are not checked yet
+  (backlog).
+- **Logs and a daily summary** (backlog item). Choices made:
+  - Every log line is one JSON object starting with `app`, `event` and `time`; events are
+    `flag`, `summary`, `budget` and `error`. Fields that were there before are unchanged.
+  - Each flag leaves a small marker for two days (kind, severity, network, country). A cron
+    trigger at 00:10 UTC counts the previous day's markers with a KV list and sends the totals to
+    the log and, if set, the alert webhook. The summary names no visitor address and calls flags
+    "suspicious automation".
+  - Cost: one more KV write per flag, at low priority, so it is dropped before any flag or bait
+    write when the budget runs low. On by default; `DAILY_SUMMARY = "off"` stops it.
+  - `wrangler.toml` gained the `[triggers]` cron line and the `DAILY_SUMMARY` var. Route, KV id
+    and secrets are untouched. Nothing was deployed.
+  - Limits: flags kept in memory leave no marker; at most 5,000 visitors are counted (the
+    message then says "or more"); a day with no flags still sends one short line.
+- **Fix to earlier work:** about one bait cloud secret in 200 still contained a "+" or "/"
+  (16 tries were too few), which made one older test fail in roughly one run out of six. Now 64
+  tries. This was found only after the first commit of this run had been pushed: that commit
+  (ccba904) went out on a run where the older test failed, because the commit command did not
+  stop on the failure. The fix followed in the next commit, checked with 30 full test runs.
+- Tests: 135 -> 165, all passing.
+
+## 2026-12-19 (ninth run, 15:55 UTC)
+
+What was new since the eighth entry (five hours earlier; 6 lookups, two reports read for the
+first time). Setup note: this session had no tool to attach the repository; it was already
+attached and cloned, so the run went ahead.
+
+- **A slow agent, measured from the defender's side.** Aviatrix ran ARTEX against its own
+  two-host range with sensors on both sides. The edge saw only 12 requests in 22 minutes, with
+  gaps from about ten seconds to over five minutes (about a minute and three quarters in the
+  middle), so a detector that counts requests per minute would have seen nothing. What stood out
+  was the sequence: the agent kept returning to one path, got errors (a 502, a 400), changed the
+  request and then succeeded. Their suggested pattern is three or more requests to one sensitive
+  path in ten minutes with at least two different answers and two different payloads, and they
+  say plainly that it needs tuning for applications that retry on their own, and that it shows
+  adaptive automation, not "AI". The user-agent in their run was a lab marker, not a default.
+  Supervised lab test by a vendor, one run; a direction, not a benchmark.
+  [Aviatrix](https://aviatrix.ai/threat-research-center/research-insights/autonomous-ai-attack-chain-case-study/)
+  (summary, edge and detection sections read; the host-side patterns need process logs a Worker
+  does not have)
+- **Palo Alto Networks on the DIVD break-in and its own test (17 Dec).** Almost all of it is
+  about what happens on servers after a break-in, which a Worker cannot see. Two points apply
+  here: the closing advice to remove machine-readable maps of a site (API documents and the
+  like), require sign-in everywhere and detect by behaviour, because the framework is forked too
+  widely for indicators to keep up; and one more example of the default naming (an API key and an
+  account the agent created for itself, both starting with the framework name). The article is
+  largely a product pitch; the incident facts come from DIVD's published forensic report, which
+  was not opened.
+  [Palo Alto Networks](https://www.paloaltonetworks.com/blog/security-operations/artex-breached-divd-in-1-3-seconds-cortex-stopped-the-same-ai-swarm-at-stage-1/)
+  (parts 1 and conclusion read)
+- **Headlines only, not read:** the ThreatDefence rules repository now lists a general
+  path-guessing rule with Microsoft's threshold (50 different paths with four in five refused or
+  missing, or 100 paths and 50 client errors, from one client in a minute)
+  ([GitHub](https://github.com/ThreatDefence/agentic-attack-detections); listing only, nothing
+  copied); an Okta write-up on how attackers use these frameworks (search snippet, link not
+  resolved).
+- X search for 19 December returned nothing. The Reddit search for the past day returned nothing.
+- **Seen and not adopted:** nothing offensive turned up this run. Aviatrix's query sketches were
+  read for the pattern only; no code was copied.
+
+What changed because of it:
+
+- **Sensitive routes** (from "New ideas": sensitive-route setting; sources Harness, HarfangLab and
+  now Aviatrix). New var `SENSITIVE_PATHS`, empty by default, so nothing changes until Djuro
+  fills it in. Choices made:
+  - Comma-separated paths; a trailing `*` covers the path and everything under it. Only plain
+    path characters, at most 20 entries; `/` and `/*` are ignored so the whole site can never be
+    marked by mistake.
+  - A request to a listed route that the site refuses (401 or 403) is one strike.
+  - A request to a listed route that failed (any 4xx or 5xx) and comes back changed (other
+    method, query or body size) within ten minutes is one strike. At most one such strike per
+    visitor and route in ten minutes, so a person correcting a form twice is not flagged for it.
+    The same request simply repeated is not counted.
+  - Cost: no KV write beyond the usual one per strike; the last request per visitor and route is
+    remembered in memory only, so it is per Worker instance and lost on restart. Body size is
+    taken from the content-length header; bodies are not read for this.
+  - Limits: with the default `STRIKE_LIMIT` of 3, changed retries on one route alone do not
+    flag; they add to refusals and other strikes. A sign-in page must not be listed.
+  - `wrangler.toml` gained the `SENSITIVE_PATHS` line. Route, KV id and secrets are untouched.
+    Nothing was deployed.
+- Tests: 165 -> 184, all passing (suite run 12 times before the commit).
+
+## 2026-12-19 (tenth run, 20:55 UTC)
+
+What was new since the ninth entry (five hours earlier; 8 lookups, one article read in full).
+
+- **A fork that advertises honeypot detection.** A heavily changed ARTEX fork called "ARTEX
+  Ultra" is being passed around (it is in this week's NCSC CTO reading list and in several
+  link round-ups) with "honeypot detection rules" among its features. One researcher who read
+  the rules says on X that they are weak: the tool does not test the target, it waits for its
+  own agent to label what it found and then compares that label with a short fixed list of
+  known honeypot products. Search snippets only; neither the fork nor the post was opened, and
+  the claim is one person's reading. What it means here: recognition by fixed strings is now a
+  shipped feature, and this repository is public, so any value that is identical on every
+  install is a string a rule could match.
+  [X post](https://x.com/IceSolst/status/2133365743081107507) (snippet only)
+- **Security Boulevard / CISO Perspective on decoys and the legal line.** A summary of the
+  ArtexPot research and of official advice. Useful points: agents do not reliably tell a decoy
+  from a real asset, and a warning seen by one worker does not reach the parallel ones (in the
+  vendor's lab, a second worker opened a file under two seconds after the first called it
+  dangerous); in that lab, text aimed at the model did nothing. Recommended practice is
+  detection-only decoys, bait credentials and delays on your own systems, with decoy hits paired
+  with burst behaviour; running anything on the attacker's side is a legal risk and may hit an
+  innocent third party. All figures are one vendor's own lab numbers. This matches what
+  AStopper01 already does and the existing "Rejected" entry; nothing new to add.
+  [Security Boulevard](https://securityboulevard.com/2026/12/how-defenders-trap-artex-ai-agents-artexpot-cyber-decoys-and-the-legal-line/)
+- X search for 19 December returned nothing; a second X search timed out. The Reddit search
+  for the past day returned nothing.
+- **Seen and not adopted:** the ArtexPot hack-back decoys again (already rejected). No code,
+  address or link from any source was used.
+
+What changed because of it:
+
+- **Per-site filler values in the decoys** (from "Open": randomised bait values). Until now
+  every install showed the same database address, the same Git host name and the same Git user
+  in its decoys. They are now worked out from `HONEY_SECRET`: the same in every decoy on one
+  site (so the `.env`, the Git config and the Git log still agree), different on every site.
+  Choices made:
+  - Database address: always inside 10.0.0.0/8. Git host: always ends in `.internal`, a name
+    reserved for private use, so a decoy can never send an agent to a real machine. The old
+    host ended in `.example`, which is safe too but is itself a giveaway.
+  - Database user, Git user and repository name are each picked from eight ordinary words.
+    That is a small set on its own; the point is that the combination is no longer one fixed
+    string. No new setting and nothing to configure.
+  - Cost: one extra hash per Worker instance, no KV read or write.
+  - Not changed: the `dg_live_` key prefix and the default bait user name are still the same
+    everywhere (both already listed as decisions for Djuro). `wrangler.toml` is untouched.
+    Nothing was deployed.
+- Tests: 184 -> 194, all passing (suite run 10 times before the commit).

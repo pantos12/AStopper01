@@ -4,17 +4,37 @@ A free, self-hosted tripwire for AI hacking agents (ARTEX, Cairn, HexStrike and 
 
 ## What it does
 
-- Serves decoy files (`/.env`, `/.git/config`, fake admin pages) that real visitors never open.
-- Gives every prober a unique fake API key. If that key is used again from any address, the new address is flagged and tied back to the original one.
+- Serves decoy files (`/.env`, fake admin pages, the files of an exposed Git folder) that real visitors never open. The Git decoys (`config`, `HEAD`, the branch files, `packed-refs` and the logs) all name the same made-up commit, so the folder looks real from every file, and there is no source behind it to download.
+- Fills the decoys with made-up details (database address, Git host, account names) worked out from your secret, so they are the same across your site and different from every other install. An attack tool cannot recognise the decoys by a fixed string from this repository.
+- Gives every prober a unique fake API key and a fake login (user name `svc_deploy` by default, set `BAIT_USER` to change it). If the key or the password is used again from any address, on any path including your real sign-in form, the new address is flagged and tied back to the original one.
+- Also plants a fake cloud key (key id and secret, different for every visitor) and a fake AI-provider key in the shape agents search for. Neither has a fixed prefix or a well-known example value; both are recognised by a hidden checksum when they come back.
 - Scores behaviour, not names: 3 scanner-style misses in 10 minutes flag a visitor even with no decoy hit.
+- Counts clients that name themselves as an attack tool (for example `artex-verify/1.0`, also disguised spellings), requests that mention the agents' own working folder, and the made-up "does this 404?" paths agents send before mapping a site.
+- Counts the default names the frameworks give to what they create (`artex` or `artx`, a number, a role, such as `artx-8478-check`): always in a user-agent, and in a URL only when your site answered with an error, so a real page with such a name is never counted.
+- Counts a refused request that claims to come from localhost (a common trick to get past a 403) as a strike, like a scanner-style miss.
+- Advertises decoy paths where only machines look. By default it adds `Disallow` lines for the paths in `HONEY_PATHS` to your `robots.txt` (or serves a small one if your site has none). Well-behaved crawlers stay away; an agent that follows them is flagged at once. Set `HONEY_HINTS = "all"` to also add one link people cannot see to every HTML page, or `"off"` to leave your site's answers untouched.
+- Counts a URL that points at a cloud metadata service (plain or disguised address) as a strike: it is an attempt to make your site fetch its own cloud credentials.
 - Slows flagged visitors down and sends an alert to a Slack or Teams webhook.
+- Logs every event as one JSON line that starts with `app`, `event` (`flag`, `summary`, `budget` or `error`) and `time`, so a log tool needs one filter.
+- Sends a daily summary shortly after midnight UTC to the log and the alert webhook: how many visitors were flagged the day before, by severity and kind, with the top networks and countries. No visitor address is in it. It costs one more KV write per flag; `DAILY_SUMMARY = "off"` stops it. The time is the `crons` line in `wrangler.toml`.
 - `shadow` mode logs only. `block` mode returns 403.
+- Fails open: if KV or the guard breaks, requests go to your site untouched.
+- Lets you name your own sensitive routes (`SENSITIVE_PATHS`, for example `/api/users,/api/export,/admin/api/*`; empty by default). A request there that your site refuses (401 or 403) is a strike, and so is a failed request that comes back changed within ten minutes (at most one such strike per visitor and route in that time). This catches slow agents that never trip a rate limit. Do not list a sign-in page: people mistype passwords. Put your own admin tools in `ALLOW_IPS`.
+- Recognises a returning client by more than its address: network (ASN), user-agent, the set of headers it sends and its TLS settings. Strikes add up across addresses that share all of these (flag at twice `STRIKE_LIMIT`), and once a client is flagged, one more strike from a matching client at a new address flags that address at once. The fingerprint is never blocked on its own, because many innocent visitors share one. `IDENTITY = "off"` switches it off.
+- Budgets its own KV writes (`KV_WRITES_PER_MINUTE`, `KV_WRITES_PER_DAY`) so a flood of probes cannot use up the daily allowance. Over budget it keeps counting in memory.
 
 ## What it cannot do
 
 - Stop the very first request.
 - Stop an attacker who signs in with a real stolen password and never probes.
+- See a bait password inside a request body of 8 KB or more, or one sent in a form the Worker does not read (for example hashed by the client before sending).
+- Tell a crawler that ignores `robots.txt` from an attacker: both are flagged when they open a honey path. Add crawlers you rely on to `ALLOW_IPS` if that happens.
+- See a planted cloud or AI key that is tried against the provider instead of against your site: the Worker only sees requests to your own domain.
+- End a session an agent already has: blocking an address does not cancel a login or token obtained before the flag. After a flag, revoke sessions and rotate any real secret the visitor could have reached.
+- Count every flag in the daily summary on a very busy day: the summary's marker is the first write dropped when the write budget runs low, and at most 5,000 visitors are counted.
 - Block instantly worldwide: Workers KV can take up to about a minute to sync.
+- Follow an attacker who changes network, user-agent or client between requests (for example through home-connection proxies or a scripted browser): the fingerprint then changes too. Planted keys and passwords still follow them.
+- Share flags between Worker instances while over the write budget: memory is per instance and is lost on restart, and the write counters are per instance too, so the cap is approximate.
 
 ## Deploy
 

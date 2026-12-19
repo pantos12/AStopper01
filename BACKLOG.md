@@ -1,0 +1,162 @@
+# Backlog
+
+One or two items are taken per automatic run, top first unless research says otherwise.
+
+## Done
+
+- [x] Fail open: any KV or internal error passes the request to the origin (2026-12-18).
+- [x] Self-named attack-tool user-agents and "not-found canary" paths count as strikes
+      (2026-12-18; source: ThreatDefence, Wiz, Elastic write-ups, see RESEARCH.md).
+- [x] KV write budget: per-minute and per-day caps, in-memory fallback when over budget or when a
+      write fails (2026-12-18, second run).
+- [x] Refused request that claims to come from localhost counts as a strike (2026-12-18, second
+      run; source: r/AusCyber live test, see RESEARCH.md).
+- [x] Bait credentials: a bait user name and per-visitor password in the decoys; submitting the
+      password anywhere flags the sender and names the first prober (2026-12-18, third run).
+- [x] Tool names without a separator, disguised or URL-encoded, and the agents' working folder in
+      a request path or query, count as strikes (2026-12-18, third run; source: Harness hunt).
+- [x] Honey paths in robots.txt (on by default) and a hidden HTML link (opt-in, `HONEY_HINTS =
+      "all"`); own paths via `HONEY_PATHS` (2026-12-18, fourth run).
+- [x] A URL pointing at a cloud metadata service counts as a strike; AntiFox added to the
+      self-named tools (2026-12-18, fourth run; sources: CSA Cairn note, Shadowserver).
+- [x] Stronger visitor identity than IP alone: network (ASN) plus user-agent, header set and TLS
+      settings; strikes add up across addresses, a flagged client's next strike from a new
+      address flags at once; never blocks on the fingerprint alone (2026-12-18, fifth run;
+      source: Elastic, NCSC on proxy rotation).
+- [x] Bait less recognisable, part one: per-visitor cloud key id and secret with a hidden
+      checksum, AI-provider key line in the `.env` decoy; `/.git/HEAD` decoy (2026-12-19, sixth
+      run; sources: CSA note, HarfangLab).
+- [x] More Git tripwires: branch files, `packed-refs`, `ORIG_HEAD` and the logs are decoys that
+      all name one made-up commit per site (2026-12-19, seventh run; sources: HarfangLab, Aikido).
+- [x] README note: blocking an address does not end a session or token already obtained
+      (2026-12-19, seventh run; source: CyberLearner).
+- [x] Structured JSON logs (same `app`, `event`, `time` fields on every line) and a daily summary
+      to the log and the alert webhook, from a cron trigger (2026-12-19, eighth run; source: AWS
+      guidance to send edge events to detection tools).
+- [x] The frameworks' default "artex/artx + number + role" names count as a self-named tool: in a
+      user-agent always, in a URL only on an error answer (2026-12-19, eighth run; source: AWS).
+- [x] Sensitive-route setting (`SENSITIVE_PATHS`, empty by default): a refused request, or a
+      changed retry after an error, on a route the owner lists is a strike (2026-12-19, ninth
+      run; sources: Harness hunt, HarfangLab, Aviatrix case study).
+- [x] Randomised bait values, part one: database address, Git host, Git user, database user and
+      repository name in the decoys are worked out from the secret, so installs no longer share
+      them (2026-12-19, tenth run; source: reports of a fork with honeypot-matching rules).
+
+## Open
+
+- [ ] Optional push of flagged addresses into a Cloudflare WAF IP list so blocking happens at the
+      edge without the Worker.
+- [ ] Configurable decoy set per stack (WordPress, Laravel, Node, Django). (Randomised filler
+      values were done on 2026-12-19; see Done.)
+- [ ] Add an MIT LICENSE only if Djuro has asked for it in intel/inbox.md. (Not asked as of 2026-12-18;
+      no intel/inbox.md exists.)
+
+## New ideas from research
+
+- [ ] Make bait less recognisable, part two: the classic planted key still has the fixed
+      `dg_live_` prefix in the `.env`, Git, JSON, SQL and sign-in decoys. Part one (cloud and AI
+      key with a hidden checksum) was done on 2026-12-19. Decision for Djuro: drop `dg_live_`
+      entirely in favour of checksum-only keys, or keep it as an easy string to search logs for.
+- [ ] Mapping signature: API-docs fetch (swagger/openapi) followed at once by an invented path
+      should count double. (Source: Wiz via SOC Prime.)
+- [ ] Client-mix signal: three or more client families (curl, Python, browser, Go) from one visitor
+      within a minute as a strike. (Source: Elastic.)
+- [ ] "Fake win" decoys: decoy login that accepts the bait credentials and serves a slow, empty
+      admin page, to spend agent budget. Passive only. (Source: CSA, Microsoft.)
+- [ ] Decoy runtime-config paths (`/env.js`, `/assets/config.json`) as opt-in decoys; not on by
+      default because real single-page apps serve them. (Source: ThreatDefence.)
+- [ ] Shadow-mode caveat: a blocked visitor returning from a new address starts at zero strikes;
+      document this in README once identity work lands.
+- [ ] Write budget follow-ups: skip the strike write for a self-named tool that is one request
+      from being flagged anyway; consider a Durable Object or the Cache API for a counter shared
+      between instances (the current cap is per instance). Needs Djuro's view on staying KV-only.
+- [ ] Login-spray signal: many failed POSTs to a login path from one visitor in a minute as
+      strikes. (Source: r/AusCyber live test, Cairn sent thousands.) Needs a per-site login path
+      setting to avoid false positives.
+- [ ] Keep any future delay or "fake win" decoy static (no model calls, no per-request cost).
+      (Source: AgentsPulse summary of Tracebit studies.)
+- [ ] Burst-and-error signal: many different paths with a high share of 4xx answers from one
+      visitor in a minute as a strike. (Source: NCSC.) Needs in-memory counting to stay inside the
+      write budget.
+- [ ] Bait password follow-ups: the default bait user name is the same on every install (owner can
+      set `BAIT_USER`; could be derived from the secret instead); the 8-check cap means a body
+      padded with look-alike strings can hide a bait password; bodies of 8 KB or more are not read.
+- [ ] Plain decoy error pages: decoys and blocks already reveal little; review that no answer
+      hints at what was detected. (Source: NCSC, agents read every error.)
+- [ ] Honey hints follow-ups: decoy `llms.txt` entry and a decoy OpenAPI document (agents fetch
+      both first; source r/AusCyber live test); derive the default honey paths from the secret so
+      installs do not all advertise the same three; skip flagging Cloudflare-verified search
+      crawlers on honey paths if the plan exposes that signal. Decision for Djuro: whether the
+      hidden link should be on by default.
+- [ ] Relay attempts: requests that try to use the site as a proxy (a full URL for another host
+      in the request line, or CONNECT) as a strike. (Source: Shadowserver, six in ten framework
+      addresses tried it.) Needs a check of what Cloudflare passes through to a Worker.
+- [ ] AI-service probes: model-listing, MCP and automation-tool paths (n8n, Dify, Flowise, MLflow)
+      as PROBE entries, and AI coding assistant credential files as decoys. (Source: Shadowserver.)
+      Needs care on sites that really serve such paths.
+- [ ] Headless-browser fallback: agents switch to a scripted Chromium when command-line clients
+      are refused, so user-agent and client-family signals weaken; favours bait and path signals.
+      (Source: CSA Cairn note.) No change needed now; keep in mind for the identity item.
+- [ ] Identity follow-ups: header order is not visible to a Worker, so the header set is used;
+      the shared strike count is in memory per instance; a client that changes network or
+      user-agent per request is not linked. Decision for Djuro: whether a flagged fingerprint
+      should also be tarpitted (slowed, not blocked) on its first request from a new address.
+- [ ] Client-mix signal, with numbers: 20 or more requests and three or more client families from
+      one address in a minute. (Source: Elastic's hunt as summarised by CyberLearner, 2026-12-18.)
+      Same item as "Client-mix signal" above; needs in-memory per-request counting.
+- [ ] Git tripwires, what is left: `/.git/index` and object paths (`/.git/objects/...`) are not
+      decoys yet; a miss on them counts as an ordinary strike. Serving believable objects means
+      building compressed Git objects in the Worker. Decision for Djuro: worth the extra code?
+      (Sources: HarfangLab; Aikido, 2026-12-19.)
+- [ ] Decoys for flagged visitors only, on paths the site answers 404: after a flag, shadow mode
+      could answer further misses with static decoys (fake backup, fake Git files) instead of
+      passing them on, to spend the agent's time without touching real pages. One vendor test
+      measured several times longer runs and reports made mostly of decoy findings. Decision for
+      Djuro: this is a third mode between shadow and block ("distract"). Static content only.
+      (Source: Aikido test, 2026-12-19.)
+- [ ] Decoy source map (`.js.map`) offered only to already flagged visitors; agents fetch source
+      maps hoping to read client logic. Not a strike for ordinary visitors (see Rejected).
+      (Source: Aikido test.)
+- [ ] Duplicate-request signal: the same unusual request arriving twice within seconds from one
+      visitor (sub-agents repeating each other). Weak on its own; a possible half strike.
+      (Source: FBI flash alert as summarised by Netwrix, 2026-12-19.)
+- [ ] Source-reading follow-up: an agent that has read source code asks for real but unlinked
+      paths within a minute. The sensitive-route setting (done 2026-12-19) catches it only when
+      those paths are listed and refuse the request. (Source: HarfangLab.)
+- [ ] Alert wording: keep calling flags "suspicious automation", never "AI detected". Already the
+      case; keep it that way in the daily summary. (Source: CYFIRMA.)
+- [ ] Daily summary follow-ups. Decisions for Djuro: keep it on by default (one more KV write per
+      flag, and a new `[triggers]` cron line in `wrangler.toml` that takes effect on his next
+      deploy), and whether a day with no flags should still send a message (it does now, as a
+      sign the Worker is alive). Not done: counts of strikes that never reached a flag, and
+      flags kept in memory while over the write budget.
+- [ ] Default-name follow-up: the same "artex/artx + number + role" names inside a small request
+      body (a sign-up form is where an agent would type one). Needs the body read once and shared
+      between the bait check and the strike counter. (Source: AWS, 2026-12-19.)
+- [ ] Edge blocking note for the WAF-list item: AWS and others now ship managed address lists
+      for these frameworks, but AWS itself says addresses changed from one incident to the next
+      and names lasted longer. Supports pushing only our own flagged addresses, short-lived.
+- [ ] Sensitive-route follow-ups. Decisions for Djuro: which routes to list in
+      `SENSITIVE_PATHS` (it is empty, so the new signals are off until he fills it in); whether
+      a changed retry should count more than once per route in ten minutes (now once, to spare
+      people correcting a form; one vendor run showed an agent needing only a handful of
+      requests). Not done: comparing request bodies by content instead of by size; a shared
+      count between Worker instances. (Source: Aviatrix, 2026-12-19.)
+- [ ] Hints agents plan from: a README note advising owners to take API documents, source maps
+      and similar machine-readable maps off the public site where they can, alongside the decoy
+      OpenAPI idea above. (Sources: Palo Alto Networks conclusion, Daylight outline.)
+- [ ] Path-guessing volume signal with published numbers: 50 different paths with four in five
+      answered 404, 401 or 403 from one client in a minute. Same item as "Burst-and-error
+      signal" above. (Source: ThreatDefence repository listing citing Microsoft, 2026-12-19;
+      listing only.)
+- [ ] Strings still shared by every install, now that a fork ships honeypot-matching rules: the
+      `dg_live_` key prefix, the default bait user `svc_deploy`, the three default honey paths,
+      the wording of the decoy sign-in page and its comments, and the fixed decoy path list.
+      Decision for Djuro: drop `dg_live_` for checksum-only keys (the single most recognisable
+      string left). (Source: X post on the "ARTEX Ultra" rules, snippet only, 2026-12-19.)
+
+## Rejected
+
+- Hack-back / counter-exploitation lures (ArtexPot style), including scripts that claim to shut an
+  attacking agent down remotely. Offensive and legally risky; out of scope.
+- Counting `.js.map` 404s as strikes: browsers with developer tools open request them.

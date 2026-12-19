@@ -2,16 +2,40 @@ import worker from './worker.js';
 
 const mk = (mode) => {
   const store = new Map();
-  return {
+  const env = {
     MODE: mode, HONEY_SECRET: 'test-secret', TARPIT_MS: '0', BLOCK_SECONDS: '3600', STRIKE_LIMIT: '3',
-    ALLOW_IPS: '9.9.9.9',
-    GUARD: { get: async k => store.get(k) ?? null, put: async (k, v) => void store.set(k, v) },
+    ALLOW_IPS: '9.9.9.9', KV_WRITES_PER_MINUTE: '100000', KV_WRITES_PER_DAY: '100000',
+    // The daily-summary marker is one more write per flag; it is off here so the older tests keep
+    // counting only the writes they are about, and switched on in the summary tests.
+    DAILY_SUMMARY: 'off',
+    GUARD: {
+      get: async k => store.get(k) ?? null,
+      put: async (k, v, o) => { env.puts++; store.set(k, v); if (o && o.metadata) env.meta.set(k, o.metadata); },
+      // Like Workers KV: sorted keys, pages of `pageSize`, the cursor is the next index.
+      list: async ({ prefix, cursor }) => {
+        env.lists++;
+        const names = [...store.keys()].filter(k => k.startsWith(prefix)).sort();
+        const from = parseInt(cursor || '0', 10);
+        const keys = names.slice(from, from + env.pageSize).map(name => ({ name, metadata: env.meta.get(name) }));
+        const done = from + env.pageSize >= names.length;
+        return { keys, list_complete: done, cursor: done ? undefined : String(from + env.pageSize) };
+      },
+    },
+    meta: new Map(), lists: 0, pageSize: 1000,
+    puts: 0,
     store,
   };
+  return env;
 };
 const ctx = { waitUntil() {} };
+let originCalls = 0;
+let originOverride = null;
 globalThis.fetch = async (req) => {
+  originCalls++;
   const p = new URL(req.url).pathname;
+  const special = originOverride && originOverride(p);
+  if (special) return special;
+  if (p === '/staff') return new Response('no', { status: 403 });
   return new Response(p === '/' || p === '/pricing' ? 'ok' : 'nope', { status: p === '/' || p === '/pricing' ? 200 : 404 });
 };
 const call = (env, path, ip, init = {}) => worker.fetch(
@@ -19,7 +43,8 @@ const call = (env, path, ip, init = {}) => worker.fetch(
 
 let fail = 0;
 const ok = (name, cond) => { console.log((cond ? 'PASS ' : 'FAIL ') + name); if (!cond) fail++; };
-console.log = ((orig) => (...a) => { if (!String(a[0]).startsWith('{')) orig(...a); })(console.log);
+const logged = [];
+console.log = ((orig) => (...a) => { if (String(a[0]).startsWith('{')) logged.push(JSON.parse(a[0])); else orig(...a); })(console.log);
 
 // Block mode
 let env = mk('block');
@@ -49,5 +74,632 @@ ok('IPv6 neighbour in same /64 blocked', (await call(env, '/', '2001:db8:1:2:bbb
 env = mk('shadow');
 await call(env, '/.env', '2.2.2.2');
 ok('shadow mode records but does not block', (await call(env, '/pricing', '2.2.2.2')).status === 200 && env.store.has('block:2.2.2.2'));
+
+// Fail open: a broken KV or a missing secret must never break the site
+env = mk('block');
+env.GUARD = { get: async () => { throw new Error('KV down'); }, put: async () => { throw new Error('KV down'); } };
+ok('KV outage: normal page still served', (await call(env, '/pricing', '1.1.1.1')).status === 200);
+ok('KV outage: decoy path falls through to origin, no 500', (await call(env, '/.env', '2.2.2.2')).status === 404);
+env = mk('block');
+env.GUARD.put = async () => { throw new Error('KV write limit'); };
+originCalls = 0;
+r = await call(env, '/db.sql', '6.6.6.6', { method: 'POST', body: 'x=1', headers: { 'content-length': '3' } });
+ok('KV write failure after origin answer: response kept, origin called once', r.status === 404 && originCalls === 1);
+env = mk('block');
+delete env.HONEY_SECRET;
+ok('missing HONEY_SECRET: site still served', (await call(env, '/pricing', '1.1.1.1', { headers: { 'x-api-key': 'dg_live_' + 'a'.repeat(32) } })).status === 200);
+
+// Self-named attack tools and the "not-found canary" probe
+env = mk('block');
+for (let i = 0; i < 3; i++) await call(env, '/pricing', '8.8.8.1', { headers: { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) artex-verify/1.0' } });
+ok('3 requests from a self-named attack tool flag the visitor', (await call(env, '/', '8.8.8.1')).status === 403);
+ok('flag reason names the tool signal', JSON.parse(env.store.get('block:8.8.8.1')).reason.includes('self-named'));
+for (const ua of ['Mozilla/5.0 (spa-api-recon spider)', 'pentest-recon', 'norma/0.4'])
+  await call(env, '/pricing', '8.8.8.2', { headers: { 'user-agent': ua } });
+ok('helper tools of the frameworks count too', (await call(env, '/', '8.8.8.2')).status === 403);
+for (const ua of ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36',
+  'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)', 'curl/8.5.0', 'LaTeX-fetch/1.0 normal/2 vortex/1'])
+  for (let i = 0; i < 3; i++) await call(env, '/pricing', '8.8.8.3', { headers: { 'user-agent': ua } });
+ok('browsers, crawlers and curl are not treated as attack tools', (await call(env, '/', '8.8.8.3')).status === 200);
+for (const p of ['/zzz-nonexistent-xyz123', '/zz-notexist-a1', '/artx-nonexistent']) await call(env, p, '8.8.8.4');
+ok('not-found canary probes count as strikes', (await call(env, '/', '8.8.8.4')).status === 403);
+
+// Localhost claims on refused requests (agents try this to get past a 403)
+env = mk('block');
+for (let i = 0; i < 3; i++) await call(env, '/staff', '10.1.1.1', { headers: { 'x-forwarded-for': '127.0.0.1' } });
+ok('3 refused requests claiming to be localhost flag the visitor', (await call(env, '/', '10.1.1.1')).status === 403);
+ok('flag reason names the localhost claim', JSON.parse(env.store.get('block:10.1.1.1')).reason.includes('localhost'));
+for (const h of [{ 'x-real-ip': 'localhost' }, { forwarded: 'for="[::1]:4711"' }, { 'x-forwarded-for': '203.0.113.9, 127.0.0.1' }])
+  await call(env, '/staff', '10.1.1.2', { headers: h });
+ok('other spellings and headers of the localhost claim count too', (await call(env, '/', '10.1.1.2')).status === 403);
+for (let i = 0; i < 4; i++) await call(env, '/staff', '10.1.1.3', { headers: { 'x-forwarded-for': '203.0.113.7, 10.0.0.12' } });
+for (let i = 0; i < 4; i++) await call(env, '/staff', '10.1.1.3');
+ok('ordinary proxy headers on a refused request do not flag', (await call(env, '/', '10.1.1.3')).status === 200);
+for (let i = 0; i < 4; i++) await call(env, '/pricing', '10.1.1.4', { headers: { 'x-forwarded-for': '127.0.0.1' } });
+ok('localhost claim on a page that is served anyway does not flag', (await call(env, '/', '10.1.1.4')).status === 200);
+
+// Bait login: a user name and password planted next to the bait key
+env = mk('block');
+r = await call(env, '/.env', '12.0.0.1');
+const envBait = await r.text();
+const pw = /ADMIN_PASSWORD=([a-f0-9]{20})\n/.exec(envBait)?.[1];
+ok('decoy .env carries a bait user name and password', !!pw && envBait.includes('ADMIN_USER=svc_deploy'));
+ok('one KV record covers key and password', env.puts === 2 && env.store.get('bait:' + pw.slice(0, 12)) === '12.0.0.1');
+const form = 'username=svc_deploy&password=' + pw;
+r = await call(env, '/login', '12.0.0.2', { method: 'POST', body: form, headers: { 'content-length': String(form.length) } });
+ok('bait password posted to a real login from a NEW address is caught', r.status === 403);
+ok('bait password use is attributed to the first prober', /bait password.*12\.0\.0\.1/.test(JSON.parse(env.store.get('block:12.0.0.2')).reason));
+const json = JSON.stringify({ email: 'admin@site.test', password: pw });
+r = await call(env, '/api/session', '12.0.0.3', { method: 'POST', body: json, headers: { 'content-length': String(json.length), 'content-type': 'application/json' } });
+ok('bait password with a different user name, as JSON, is caught', r.status === 403);
+r = await call(env, '/pricing', '12.0.0.4', { headers: { authorization: 'Basic ' + btoa('svc_deploy:' + pw) } });
+ok('bait password in a Basic sign-in header is caught', r.status === 403);
+const wrong = pw.slice(0, 12) + (pw.endsWith('0') ? '1' : '0').repeat(8);
+const noise = 'password=' + wrong + '&trace=' + 'ab12'.repeat(5) + '&sha=' + 'c'.repeat(40) + '&id=' + 'd'.repeat(32);
+r = await call(env, '/login', '12.0.0.5', { method: 'POST', body: noise, headers: { 'content-length': String(noise.length) } });
+ok('forged or look-alike passwords and ordinary hex ids are ignored', r.status === 404 && (await call(env, '/', '12.0.0.5')).status === 200);
+r = await call(env, '/login', '12.0.0.6', { method: 'POST', body: 'password=hunter2', headers: { 'content-length': '16', authorization: 'Basic !!notbase64' } });
+ok('ordinary failed login and a malformed sign-in header are left alone', r.status === 404 && (await call(env, '/', '12.0.0.6')).status === 200);
+const many = Array.from({ length: 30 }, (_, i) => 'k' + i + '=' + String(i).padStart(2, '0').repeat(10)).join('&');
+r = await call(env, '/search', '12.0.0.7', { method: 'POST', body: many, headers: { 'content-length': String(many.length) } });
+ok('a body full of look-alike strings is passed on, not an error', r.status === 404);
+r = await call(env, '/admin/login', '12.0.1.1');
+ok('decoy login page carries the bait login too', /test login: svc_deploy \/ [a-f0-9]{20}/.test(await r.text()));
+env.BAIT_USER = 'ops-admin';
+r = await call(env, '/backup.sql', '12.0.1.2');
+ok('bait user name is configurable', (await r.text()).includes("'ops-admin'"));
+env = mk('block');
+env.store.set('tok:' + token, '2.2.2.2');
+r = await call(env, '/pricing', '12.0.2.1', { headers: { 'x-api-key': token } });
+ok('keys handed out by an older version are still caught and attributed', r.status === 403 && JSON.parse(env.store.get('block:12.0.2.1')).reason.includes('2.2.2.2'));
+env = mk('shadow');
+r = await call(env, '/.env', '12.0.3.1');
+const shadowPw = /ADMIN_PASSWORD=([a-f0-9]{20})/.exec(await r.text())[1];
+r = await call(env, '/login', '12.0.3.2', { method: 'POST', body: 'p=' + shadowPw, headers: { 'content-length': '22' } });
+ok('shadow mode records bait password use without a 403', r.status === 401 && env.store.has('block:12.0.3.2'));
+
+// Wider tool-name matching and the agents' own working folder in a request
+env = mk('block');
+for (const ua of ['artexbot/1.0', 'Mozilla/5.0 (compatible; art3x-probe)', 'a4tex%2Dverify'])
+  await call(env, '/pricing', '13.0.0.1', { headers: { 'user-agent': ua } });
+ok('tool names without a separator, disguised or URL-encoded count', (await call(env, '/', '13.0.0.1')).status === 403);
+for (const ua of ['Klartext-Reader/2.0', 'Smartext/1.1 (cartex; partexpo)', 'Mozilla/5.0 100%'])
+  for (let i = 0; i < 3; i++) await call(env, '/pricing', '13.0.0.2', { headers: { 'user-agent': ua } });
+ok('words that merely contain the tool name are not hits', (await call(env, '/', '13.0.0.2')).status === 200);
+for (const p of ['/download?file=/opt/artex/task.json', '/pricing?next=%2Fopt%2Fartex%2Fnotes', '/static/..%2f..%2fopt/ARTEX/x'])
+  await call(env, p, '13.0.0.3');
+ok("requests naming the agents' working folder count as strikes", (await call(env, '/', '13.0.0.3')).status === 403);
+for (let i = 0; i < 4; i++) await call(env, '/pricing?file=/opt/app/readme&q=artexhibition', '13.0.0.4');
+ok('ordinary /opt paths and look-alike words in a URL do not flag', (await call(env, '/', '13.0.0.4')).status === 200);
+
+// KV write budget. The clock is pinned so the per-minute and per-day counters start from zero.
+const realNow = Date.now;
+let clock = Date.UTC(2031, 0, 1, 12, 0, 0);
+Date.now = () => clock;
+env = mk('block');
+env.KV_WRITES_PER_MINUTE = '4';
+for (let i = 0; i < 40; i++) await call(env, '/.env', '11.0.0.' + i);
+ok('a flood of decoy hits writes to KV no more than the per-minute cap', env.puts === 4);
+ok('over budget, a prober is still blocked from memory', (await call(env, '/pricing', '11.0.0.39')).status === 403 && !env.store.has('block:11.0.0.39'));
+r = await call(env, '/.env', '11.0.1.1');
+const memToken = /dg_live_[a-f0-9]{32}/.exec(await r.text())?.[0];
+r = await call(env, '/pricing', '11.0.1.2', { headers: { 'x-api-key': memToken } });
+ok('over budget, a planted key is still caught and attributed', r.status === 403 && !env.store.has('bait:' + memToken.slice(8, 20)));
+for (const p of ['/.svn/entries', '/db.sql', '/phpmyadmin']) await call(env, p, '11.0.1.3');
+ok('over budget, strikes are still counted', (await call(env, '/', '11.0.1.3')).status === 403);
+ok('over budget, ordinary visitors are unaffected', (await call(env, '/pricing', '11.0.1.4')).status === 200);
+clock += 60000;
+await call(env, '/.env', '11.0.2.1');
+ok('the budget refills in the next minute', env.puts === 6 && env.store.has('block:11.0.2.1'));
+clock += 600000;
+env = mk('block');
+env.KV_WRITES_PER_MINUTE = '4';
+for (let i = 0; i < 9; i++) await call(env, i % 3 ? '/db.sql' : '/x.bak', '11.1.0.' + i);
+ok('strike counters stop at half the budget, leaving room for flags', env.puts === 2);
+await call(env, '/.env', '11.1.1.1');
+ok('a flag still reaches KV after strike counters were cut off', env.store.has('block:11.1.1.1'));
+clock += 86400000;
+env = mk('block');
+env.KV_WRITES_PER_DAY = '3';
+for (let i = 0; i < 5; i++) { await call(env, '/.env', '11.2.0.' + i); clock += 60000; }
+ok('the per-day cap holds across minutes', env.puts === 3);
+clock += 86400000;
+env = mk('block');
+env.GUARD.put = async () => { throw new Error('KV daily limit exceeded'); };
+r = await call(env, '/.env', '11.3.0.1');
+ok('KV write refused: decoy is still served', r.status === 200 && /dg_live_/.test(await r.text()));
+ok('KV write refused: prober is blocked from memory', (await call(env, '/pricing', '11.3.0.1')).status === 403);
+clock += 3600001;
+ok('a block kept in memory expires on time', (await call(env, '/pricing', '11.3.0.1')).status === 200);
+Date.now = realNow;
+
+// Honey hints: decoy paths advertised in robots.txt and in a link people cannot see
+const robotsLines = (text) => text.split('\n').filter(l => l.startsWith('Disallow: ')).map(l => l.slice(10));
+env = mk('block');
+r = await call(env, '/robots.txt', '12.0.0.1');
+let robots = await r.text();
+ok('site without robots.txt gets one listing the honey paths', r.status === 200 &&
+  r.headers.get('content-type').startsWith('text/plain') && robots.startsWith('User-agent: *\n') &&
+  robotsLines(robots).join() === '/internal/admin,/backup.sql,/api/v1/admin/keys');
+ok('reading robots.txt flags nobody', (await call(env, '/pricing', '12.0.0.1')).status === 200 && env.puts === 0);
+r = await call(env, '/api/v1/admin/keys', '12.0.0.2');
+ok('following a robots.txt honey path serves bait', r.status === 200 && /dg_live_/.test(await r.text()));
+ok('and blocks the visitor', (await call(env, '/pricing', '12.0.0.2')).status === 403);
+ok('the alert says the path came from robots.txt or a hidden link',
+  JSON.parse(env.store.get('block:12.0.0.2')).reason.includes('robots.txt'));
+originOverride = (p) => p === '/robots.txt' ? new Response('User-agent: *\nDisallow: /cart\nSitemap: https://site.test/sitemap.xml\n',
+  { headers: { 'content-type': 'text/plain', 'content-length': '70', etag: '"abc"', 'cache-control': 'max-age=60' } }) : null;
+r = await call(env, '/robots.txt', '12.0.0.1');
+robots = await r.text();
+ok('an existing robots.txt is kept and extended', robots.startsWith('User-agent: *\nDisallow: /cart\nSitemap:') &&
+  robotsLines(robots).join() === '/cart,/internal/admin,/backup.sql,/api/v1/admin/keys');
+ok('its other headers survive, stale length and etag do not', r.headers.get('cache-control') === 'max-age=60' &&
+  !r.headers.has('content-length') && !r.headers.has('etag'));
+ok('HEAD robots.txt is left alone', (await (await call(env, '/robots.txt', '12.0.0.1', { method: 'HEAD' })).text()).includes('/internal') === false);
+originOverride = (p) => p === '/robots.txt' ? new Response('<html>soft 404</html>', { headers: { 'content-type': 'text/html' } }) : null;
+ok('an HTML answer on /robots.txt is left alone', (await (await call(env, '/robots.txt', '12.0.0.1')).text()) === '<html>soft 404</html>');
+originOverride = (p) => p === '/robots.txt' ? new Response('down', { status: 503 }) : null;
+ok('an origin error on /robots.txt is passed through', (await call(env, '/robots.txt', '12.0.0.1')).status === 503);
+originOverride = null;
+env = mk('block');
+env.HONEY_PATHS = '/Staff-Portal/, /old-crm ,bad path,/x"><script>,/';
+r = await call(env, '/robots.txt', '12.0.1.1');
+ok('own honey paths are used, unsafe or malformed ones dropped', robotsLines(await r.text()).join() === '/staff-portal,/old-crm');
+r = await call(env, '/staff-portal', '12.0.1.2');
+ok('an own honey path becomes a decoy with bait', r.status === 200 && /dg_live_/.test(await r.text()));
+ok('default honey paths not in the own list are still ordinary decoys', (await call(env, '/backup.sql', '12.0.1.3')).status === 200);
+env = mk('block');
+env.HONEY_HINTS = 'off';
+env.HONEY_PATHS = '/staff-portal';
+ok('hints off: robots.txt untouched', (await call(env, '/robots.txt', '12.0.2.1')).status === 404);
+ok('hints off: own honey path is not a decoy', (await call(env, '/staff-portal', '12.0.2.2')).status === 404 &&
+  (await call(env, '/pricing', '12.0.2.2')).status === 200);
+
+// Hidden link. HTMLRewriter exists only inside Workers, so a small stand-in records what is added.
+const page = () => new Response('<html><body><h1>Shop</h1></body></html>', { headers: { 'content-type': 'text/html; charset=utf-8' } });
+originOverride = (p) => p === '/shop' ? page() : p === '/data.json' ? new Response('{}', { headers: { 'content-type': 'application/json' } }) : null;
+env = mk('block');
+env.HONEY_HINTS = 'all';
+ok('no HTMLRewriter available: page served unchanged', (await (await call(env, '/shop', '12.1.0.1')).text()) === '<html><body><h1>Shop</h1></body></html>');
+globalThis.HTMLRewriter = class {
+  on(selector, handler) { this.selector = selector; this.handler = handler; return this; }
+  transform(res) {
+    let added = '';
+    this.handler.element({ append: (html, opts) => { added += opts?.html ? html : ''; } });
+    return new Response(res.body.pipeThrough(new TextDecoderStream()).pipeThrough(new TransformStream({
+      transform: (chunk, c) => c.enqueue(chunk.replace('</' + this.selector + '>', added + '</' + this.selector + '>')),
+    })).pipeThrough(new TextEncoderStream()), res);
+  }
+};
+r = await call(env, '/shop', '12.1.0.1');
+let html = await r.text();
+ok('"all" mode adds one hidden link to the first honey path',
+  html.includes('<a href="/internal/admin" hidden rel="nofollow" tabindex="-1" aria-hidden="true">Admin</a></body>') &&
+  html.split('<a ').length === 2);
+ok('non-HTML answers get no link', (await (await call(env, '/data.json', '12.1.0.1')).text()) === '{}');
+ok('error pages get no link', !(await (await call(env, '/missing', '12.1.0.1')).text()).includes('<a '));
+env.HONEY_HINTS = 'robots';
+ok('default mode never touches pages', (await (await call(env, '/shop', '12.1.0.1')).text()) === '<html><body><h1>Shop</h1></body></html>');
+env.HONEY_HINTS = 'all';
+globalThis.HTMLRewriter = class { on() { throw new Error('rewriter broke'); } };
+ok('a failing rewrite still serves the page', (await (await call(env, '/shop', '12.1.0.1')).text()).includes('<h1>Shop</h1>'));
+delete globalThis.HTMLRewriter;
+originOverride = null;
+
+// URLs pointing at a cloud metadata service (a fetch-this-for-me attempt) count as strikes
+env = mk('block');
+for (const q of ['/preview?url=http://169.254.169.254/latest/meta-data/', '/pricing?u=http%3A%2F%2F0xA9FEA9FE%2F', '/fetch?target=http://2852039166/'])
+  await call(env, q, '13.0.0.1');
+ok('3 metadata-address URLs flag, plain or disguised, whatever the origin answers', (await call(env, '/', '13.0.0.1')).status === 403 &&
+  JSON.parse(env.store.get('block:13.0.0.1')).reason.includes('metadata'));
+await call(env, '/search?q=169.254.169.254', '13.0.0.2');
+ok('a single mention does not flag', (await call(env, '/', '13.0.0.2')).status === 200);
+for (const q of ['/pricing?id=2852039166123', '/pricing?ip=169.254.1.1', '/pricing?v=10.169.254.16'])
+  await call(env, q, '13.0.0.3');
+ok('look-alike numbers and other addresses are not strikes', !env.store.has('strikes:13.0.0.3'));
+for (let i = 0; i < 3; i++) await call(env, '/pricing', '13.0.0.4', { headers: { 'user-agent': 'AntiFox-worker/1.2' } });
+ok('a fork that names itself is counted like its parent', (await call(env, '/', '13.0.0.4')).status === 403);
+
+// Stronger identity: network (ASN) + client fingerprint, for visitors that rotate addresses
+const callCf = (env, path, ip, cf, headers = {}) => {
+  const req = new Request('https://site.test' + path, { headers: { 'cf-connecting-ip': ip, ...headers } });
+  Object.defineProperty(req, 'cf', { value: cf });
+  return worker.fetch(req, env, ctx);
+};
+const curl = { 'user-agent': 'curl/8.5.0', accept: '*/*' };
+const tls = { tlsVersion: 'TLSv1.3', tlsCipher: 'AEAD-AES256-GCM-SHA384', httpProtocol: 'HTTP/2' };
+env = mk('block');
+for (const p of ['/.svn/entries', '/db.sql', '/phpmyadmin']) await callCf(env, p, '14.0.0.1', { asn: 64501, ...tls }, curl);
+ok('flag records a fingerprint when the network is known', /^[a-f0-9]{16}$/.test(JSON.parse(env.store.get('block:14.0.0.1')).fingerprint));
+ok('fingerprint is not blocked on its own', (await callCf(env, '/pricing', '14.0.0.2', { asn: 64501, ...tls }, curl)).status === 200);
+await callCf(env, '/old.zip', '14.0.0.2', { asn: 64501, ...tls }, curl);
+ok('one strike from the same client at a new address flags at once', (await callCf(env, '/', '14.0.0.2', { asn: 64501, ...tls }, curl)).status === 403 &&
+  JSON.parse(env.store.get('block:14.0.0.2')).reason.includes('14.0.0.1'));
+await callCf(env, '/old.zip', '14.0.0.3', { asn: 64999, ...tls }, curl);
+ok('same client on another network is not linked', (await callCf(env, '/', '14.0.0.3', { asn: 64999, ...tls }, curl)).status === 200);
+await callCf(env, '/old.zip', '14.0.0.4', { asn: 64501, ...tls }, { ...curl, 'user-agent': 'Mozilla/5.0' });
+ok('another client on the same network is not linked', (await callCf(env, '/', '14.0.0.4', { asn: 64501, ...tls }, { ...curl, 'user-agent': 'Mozilla/5.0' })).status === 200);
+await callCf(env, '/old.zip', '14.0.0.5', { asn: 64501, ...tls, tlsCipher: 'OTHER' }, curl);
+ok('different TLS settings are not linked', (await callCf(env, '/', '14.0.0.5', { asn: 64501, ...tls, tlsCipher: 'OTHER' }, curl)).status === 200);
+await callCf(env, '/old.zip', '14.0.0.6', { asn: 64501, ...tls }, { ...curl, cookie: 'a=1', referer: 'https://x.test/', 'x-forwarded-for': '8.8.8.8' });
+ok('per-request headers (cookie, referer, forwarded-for) do not change the fingerprint', (await callCf(env, '/', '14.0.0.6', { asn: 64501, ...tls }, curl)).status === 403);
+
+env = mk('block');
+const paths = ['/a.sql', '/b.bak', '/c.zip', '/d.pem', '/e.key', '/f.log'];
+for (let i = 0; i < 5; i++) await callCf(env, paths[i], '15.0.0.' + (i + 1), { asn: 64502, ...tls }, curl);
+ok('5 strikes over 5 addresses do not flag yet', ![1, 2, 3, 4, 5].some(i => env.store.has('block:15.0.0.' + i)));
+await callCf(env, paths[5], '15.0.0.6', { asn: 64502, ...tls }, curl);
+ok('6th strike from one client spread over addresses flags the sender', (await callCf(env, '/', '15.0.0.6', { asn: 64502, ...tls }, curl)).status === 403 &&
+  JSON.parse(env.store.get('block:15.0.0.6')).reason.includes('several addresses'));
+ok('earlier addresses stay unflagged until they strike again', (await callCf(env, '/', '15.0.0.1', { asn: 64502, ...tls }, curl)).status === 200);
+await callCf(env, '/g.sql', '15.0.0.1', { asn: 64502, ...tls }, curl);
+ok('and are flagged on their next strike', (await callCf(env, '/', '15.0.0.1', { asn: 64502, ...tls }, curl)).status === 403);
+for (let i = 0; i < 8; i++) await callCf(env, '/pricing', '15.0.1.' + i, { asn: 64503, ...tls }, curl);
+for (let i = 0; i < 8; i++) await callCf(env, '/typo-' + i, '15.0.2.' + i, { asn: 64503, ...tls }, curl);
+ok('ordinary pages and ordinary 404s from one client over many addresses never flag',
+  ![...env.store.keys()].some(k => k.startsWith('block:15.0.1.') || k.startsWith('block:15.0.2.')));
+
+env = mk('block');
+let before = env.puts;
+await callCf(env, '/.env', '16.0.0.1', { asn: 64504, ...tls }, curl);
+ok('a decoy hit with a known network costs three writes', env.puts - before === 3);
+await callCf(env, '/x.sql', '16.0.0.2', { asn: 64504, ...tls }, curl);
+ok('decoy hit then one strike from the same client elsewhere flags', env.store.has('block:16.0.0.2'));
+
+env = mk('block');
+env.IDENTITY = 'off';
+for (const p of ['/.svn/entries', '/db.sql', '/phpmyadmin']) await callCf(env, p, '17.0.0.1', { asn: 64505, ...tls }, curl);
+await callCf(env, '/old.zip', '17.0.0.2', { asn: 64505, ...tls }, curl);
+ok('IDENTITY=off: no fingerprint stored, no linking', !JSON.parse(env.store.get('block:17.0.0.1')).fingerprint &&
+  ![...env.store.keys()].some(k => k.startsWith('fp:')) && !env.store.has('block:17.0.0.2'));
+
+env = mk('block');
+for (const p of ['/.svn/entries', '/db.sql', '/phpmyadmin']) await call(env, p, '18.0.0.1', { headers: curl });
+ok('unknown network: works as before, no fingerprint', env.store.has('block:18.0.0.1') && ![...env.store.keys()].some(k => k.startsWith('fp:')));
+
+env = mk('block');
+env.GUARD.get = async k => { if (k.startsWith('fp:')) throw new Error('kv down'); return env.store.get(k) ?? null; };
+originCalls = 0;
+r = await callCf(env, '/old.zip', '19.0.0.1', { asn: 64506, ...tls }, curl);
+ok('a failing fingerprint lookup fails open', r.status === 404 && originCalls === 1);
+
+// Bait that does not look like bait: per-visitor cloud key id and secret, AI-provider key
+env = mk('block');
+r = await call(env, '/.aws/credentials', '30.0.0.1');
+const aws1 = await r.text();
+const awsId = /aws_access_key_id = (AKIA[A-Z2-7]{16})\n/.exec(aws1)?.[1];
+const awsSecret = /aws_secret_access_key = ([A-Za-z0-9]{40})\n/.exec(aws1)?.[1];
+ok('cloud decoy has a key id and a 40-character secret in the usual shape', !!awsId && !!awsSecret);
+ok('cloud decoy shows no documentation example and no fixed bait prefix',
+  !aws1.includes('EXAMPLE') && !aws1.includes('dg_live_'));
+const aws2 = await (await call(env, '/.aws/credentials', '30.0.0.2')).text();
+ok('key id and secret differ for every visitor',
+  !aws2.includes(awsId) && !aws2.includes(awsSecret) && /AKIA[A-Z2-7]{16}/.test(aws2));
+r = await call(env, '/api/login', '30.0.0.3', { method: 'POST', body: 'secret=' + awsSecret,
+  headers: { 'content-length': String(7 + awsSecret.length) } });
+ok('planted cloud secret from a new address is caught', r.status === 403);
+ok('and names the visitor who first received it',
+  JSON.parse(env.store.get('block:30.0.0.3')).reason.includes('30.0.0.1'));
+r = await call(env, '/pricing?key=' + awsSecret, '30.0.0.4');
+ok('planted cloud secret in a query string is caught', r.status === 403);
+const swap = c => (c === 'A' ? 'B' : 'A');
+const forged = awsSecret.slice(0, 39) + swap(awsSecret[39]);
+r = await call(env, '/pricing', '30.0.0.5', { headers: { 'x-api-key': forged } });
+ok('a look-alike 40-character secret is ignored', r.status === 200 && !env.store.has('block:30.0.0.5'));
+r = await call(env, '/pricing', '30.0.0.6', { headers: { cookie: 'sid=' + 'Q'.repeat(40) + '; t=' + 'x'.repeat(41) + '; bad=' + '/'.repeat(40) } });
+ok('ordinary long cookie values are ignored', r.status === 200 && !env.store.has('block:30.0.0.6'));
+const envFile = await (await call(env, '/.env', '30.0.0.7')).text();
+const aiKey = /OPENAI_API_KEY=(sk-proj-[A-Za-z0-9]{40})\n/.exec(envFile)?.[1];
+ok('.env decoy carries an AI-provider key', !!aiKey);
+r = await call(env, '/v1/models', '30.0.0.8', { headers: { authorization: 'Bearer ' + aiKey } });
+ok('planted AI-provider key from a new address is caught', r.status === 403 &&
+  JSON.parse(env.store.get('block:30.0.0.8')).reason.includes('30.0.0.7'));
+ok('.env decoy still carries the classic key and the bait login',
+  /dg_live_[a-f0-9]{32}/.test(envFile) && /ADMIN_PASSWORD=[a-f0-9]{20}\n/.test(envFile));
+let plain = true;
+for (let i = 0; i < 30; i++) {
+  const t = await (await call(env, '/.aws/credentials', '31.0.0.' + i)).text();
+  if (!/aws_secret_access_key = [A-Za-z0-9]{40}\n/.test(t)) plain = false;
+}
+ok('cloud secrets never contain characters that change in a URL or form', plain);
+
+// Git HEAD decoy
+env = mk('block');
+let before2 = env.puts;
+r = await call(env, '/.git/HEAD', '32.0.0.1');
+ok('/.git/HEAD answers like a real repository', r.status === 200 && (await r.text()) === 'ref: refs/heads/main\n');
+ok('and flags the prober at once', (await call(env, '/pricing', '32.0.0.1')).status === 403);
+ok('and stores no bait record (one write, not two)', env.puts - before2 === 1 &&
+  ![...env.store.keys()].some(k => k.startsWith('bait:')));
+originCalls = 0;
+r = await call(env, '/.git/HEAD', '9.9.9.9');
+ok('allowlisted scanner still reaches the origin for /.git/HEAD', r.status === 404 && originCalls === 1);
+env = mk('shadow');
+r = await call(env, '/.git/head', '32.0.0.2');
+ok('shadow mode: Git HEAD decoy recorded, visitor not blocked',
+  r.status === 200 && env.store.has('block:32.0.0.2') && (await call(env, '/pricing', '32.0.0.2')).status === 200);
+env = mk('block');
+env.GUARD.put = async () => { throw new Error('kv down'); };
+r = await call(env, '/.aws/credentials', '33.0.0.1');
+ok('cloud decoy still answers when KV writes fail', r.status === 200 && /AKIA[A-Z2-7]{16}/.test(await r.text()));
+
+// More Git tripwires: the other files of an exposed Git folder, all naming the same commit
+env = mk('block');
+r = await call(env, '/.git/refs/heads/main', '34.0.0.1');
+const commit = (await r.text()).trim();
+ok('/.git/refs/heads/main answers with a commit id', r.status === 200 && /^[a-f0-9]{40}$/.test(commit));
+ok('branch file flags the visitor', (await call(env, '/pricing', '34.0.0.1')).status === 403);
+ok('branch file stores no bait record (one write)', env.puts === 1 && ![...env.store.keys()].some(k => k.startsWith('bait:')));
+r = await call(env, '/.git/packed-refs', '34.0.0.2');
+let text = await r.text();
+ok('/.git/packed-refs names the same commit', r.status === 200 && text.includes(commit + ' refs/remotes/origin/main'));
+r = await call(env, '/.git/logs/HEAD', '34.0.0.3');
+text = await r.text();
+ok('/.git/logs/HEAD names the same commit, in reflog form',
+  r.status === 200 && new RegExp('^0{40} ' + commit + ' .+ \\d{10} \\+0000\\tclone: from ').test(text));
+ok('reflog decoy flags the visitor', (await call(env, '/pricing', '34.0.0.3')).status === 403);
+r = await call(env, '/.git/ORIG_HEAD', '34.0.0.4');
+ok('/.git/ORIG_HEAD names the same commit', (await r.text()).trim() === commit);
+r = await call(env, '/.git/logs/refs/heads/main', '34.0.0.5');
+ok('branch reflog names the same commit', (await r.text()).includes(commit));
+r = await call(env, '/.git/refs/remotes/origin/main', '34.0.0.6');
+ok('remote branch file names the same commit', (await r.text()).trim() === commit);
+r = await call(env, '/.git/refs/heads/main', '34.0.0.7');
+ok('commit id is the same on every request', (await r.text()).trim() === commit);
+for (const p of ['/.git/refs/heads/main', '/.git/packed-refs', '/.git/logs/HEAD']) {
+  r = await call(env, p, '34.0.1.' + p.length);
+  text = await r.text();
+  ok(p + ' carries no bait key and no secret', !/dg_live_|test-secret|AKIA/.test(text));
+}
+const other = mk('block');
+other.HONEY_SECRET = 'another-site';
+r = await call(other, '/.git/refs/heads/main', '34.0.0.1');
+ok('another site (another secret) shows another commit id', (await r.text()).trim() !== commit);
+originCalls = 0;
+r = await call(env, '/.git/packed-refs', '9.9.9.9');
+ok('allowlisted scanner reaches the origin for /.git/packed-refs', r.status === 404 && originCalls === 1);
+env = mk('shadow');
+r = await call(env, '/.git/logs/HEAD', '34.0.2.1');
+ok('shadow mode: Git log decoy recorded, visitor not blocked',
+  r.status === 200 && env.store.has('block:34.0.2.1') && (await call(env, '/pricing', '34.0.2.1')).status === 200);
+env = mk('block');
+env.GUARD.put = async () => { throw new Error('kv down'); };
+r = await call(env, '/.git/refs/heads/main', '34.0.3.1');
+ok('Git branch decoy still answers when KV writes fail', r.status === 200 && /^[a-f0-9]{40}\n$/.test(await r.text()));
+env = mk('block');
+delete env.HONEY_SECRET;
+ok('missing secret: Git decoy path falls through to origin, no 500', (await call(env, '/.git/packed-refs', '34.0.4.1')).status === 404);
+
+// The frameworks' default names for what they create: "artex" or "artx", a number, a role
+env = mk('block');
+for (const n of [1, 2, 3]) await call(env, '/pricing', '35.0.0.1', { headers: { 'user-agent': 'artx26554-capture' } });
+ok('user-agent in the "artx<number>-role" form counts as a self-named tool', (await call(env, '/', '35.0.0.1')).status === 403);
+for (const p of ['/api/users/artex-i8831-verify', '/files/artx-8478-check.txt', '/api/keys?name=artex_i7774_apiprobe']) await call(env, p, '35.0.0.2');
+ok('three missed URLs carrying the default naming flag a visitor', (await call(env, '/', '35.0.0.2')).status === 403);
+ok('the reason names a self-named tool', JSON.parse(env.store.get('block:35.0.0.2')).reason.includes('self-named attack tool'));
+originOverride = p => p.startsWith('/shop/') ? new Response('ok', { status: 200 }) : null;
+for (const p of ['/shop/artex-2000-paint', '/shop/artex-2000-primer', '/shop/artex-3000-filler', '/shop/artex-4000-sealer']) await call(env, p, '35.0.0.3');
+originOverride = null;
+ok('a real page with such a name (a shop selling "Artex 2000") is not a strike', (await call(env, '/', '35.0.0.3')).status === 200);
+for (const p of ['/cartex-2000-x', '/artexhibition-2026', '/artex-news', '/smartx-12-a']) await call(env, p, '35.0.0.4');
+ok('look-alike words on missing pages are not strikes', (await call(env, '/', '35.0.0.4')).status === 200);
+await call(env, '/api/users/artex-i8831-verify', '35.0.0.5');
+await call(env, '/api/users/artex-i8831-verify', '35.0.0.5');
+ok('two such requests stay under the limit', (await call(env, '/', '35.0.0.5')).status === 200);
+
+// Structured logs: one JSON object per line with the same leading fields
+env = mk('block');
+logged.length = 0;
+await call(env, '/.env', '36.0.0.1');
+let line = logged.find(l => l.event === 'flag');
+ok('a flag is logged with app, event and time first',
+  !!line && Object.keys(line).slice(0, 3).join() === 'app,event,time' && line.app === 'astopper01');
+ok('the flag line keeps visitor, reason, severity and mode', line.visitor === '36.0.0.1' && line.reason === 'opened decoy' && line.severity === 'MEDIUM' && line.mode === 'block');
+env = mk('block');
+env.GUARD.get = async () => { throw new Error('KV down'); };
+logged.length = 0;
+await call(env, '/pricing', '36.0.0.2');
+line = logged.find(l => l.event === 'error');
+ok('a fail-open error is logged in the same shape', !!line && line.app === 'astopper01' && line.severity === 'ERROR' && !Number.isNaN(Date.parse(line.time)));
+env = mk('block');
+env.KV_WRITES_PER_MINUTE = '1';
+logged.length = 0;
+await call(env, '/.env', '36.0.0.3');
+ok('the write-budget warning is logged in the same shape', logged.some(l => l.event === 'budget' && l.app === 'astopper01' && l.severity === 'WARN'));
+ok('no log line carries the secret or a bait value', !logged.some(l => /test-secret|dg_live_/.test(JSON.stringify(l))));
+
+// Daily summary
+const hooks = [];
+const withHook = async (fn) => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async (req, init) => {
+    if (String(req.url || req).startsWith('https://hook.test')) { hooks.push(JSON.parse(init.body)); return new Response('ok'); }
+    return real(req, init);
+  };
+  try { return await fn(); } finally { globalThis.fetch = real; }
+};
+const today = new Date().toISOString().slice(0, 10);
+const tomorrow = { scheduledTime: Date.now() + 86400000 }; // the run that reports on today
+env = mk('shadow');
+env.DAILY_SUMMARY = 'on';
+env.IDENTITY = 'off';
+env.ALERT_WEBHOOK = 'https://hook.test/x';
+env.puts = 0;
+await callCf(env, '/.git/HEAD', '37.0.0.1', { asn: 64500, country: 'NL' });
+ok('a flag leaves one day marker: one more KV write', env.puts === 2 && env.store.has(`seen:${today}:37.0.0.1`));
+ok('the marker holds kind, severity, network and country, and no address beyond its key',
+  JSON.stringify(env.meta.get(`seen:${today}:37.0.0.1`)) === JSON.stringify({ k: 'decoy opened', s: 'MEDIUM', a: 64500, c: 'NL' }));
+r = await callCf(env, '/.env', '37.0.0.2', { asn: 64500, country: 'NL' });
+const key2 = /dg_live_[a-f0-9]{32}/.exec(await r.text())[0];
+await callCf(env, '/pricing', '37.0.0.3', { asn: 64501, country: 'DE' }, { 'x-api-key': key2 });
+for (const p of ['/.svn/entries', '/db.sql', '/phpmyadmin']) await callCf(env, p, '37.0.0.4', { asn: 64502, country: 'US' });
+env.store.set('seen:2000-01-01:9.9.9.1', '1'); // another day: must not be counted
+hooks.length = 0; logged.length = 0;
+const putsBefore = env.puts;
+await withHook(() => worker.scheduled(tomorrow, env, ctx));
+let sum = logged.find(l => l.event === 'summary');
+ok('summary counts the day\'s flagged visitors', !!sum && sum.day === today && sum.flagged === 4 && sum.complete === true);
+ok('summary splits by severity', sum.bySeverity.MEDIUM === 3 && sum.bySeverity.HIGH === 1);
+ok('summary splits by kind', sum.byKind['decoy opened'] === 2 && sum.byKind['bait used'] === 1 && sum.byKind.strikes === 1);
+ok('summary lists the top networks and countries, biggest first',
+  JSON.stringify(sum.topNetworks[0]) === '["AS64500",2]' && JSON.stringify(sum.topCountries[0]) === '["NL",2]');
+ok('summary goes to the webhook once, as text plus the same fields', hooks.length === 1 && hooks[0].flagged === 4 &&
+  hooks[0].text.includes(`daily summary for ${today}: 4 visitors flagged as suspicious automation`));
+ok('summary text never says "AI"', !/\bAI\b/.test(hooks[0].text));
+ok('summary text names no visitor address', !/37\.0\.0\./.test(JSON.stringify(hooks[0])));
+ok('summary costs one list and no KV write', env.lists === 1 && env.puts === putsBefore);
+env.pageSize = 3;
+env.lists = 0; logged.length = 0;
+await withHook(() => worker.scheduled(tomorrow, env, ctx));
+ok('summary follows the list cursor over several pages', logged.find(l => l.event === 'summary').flagged === 4 && env.lists === 2);
+env.pageSize = 1000;
+for (let i = 0; i < 5200; i++) env.store.set(`seen:${today}:10.${i >> 8}.${i & 255}.1`, '1');
+logged.length = 0; hooks.length = 0;
+await withHook(() => worker.scheduled(tomorrow, env, ctx));
+sum = logged.find(l => l.event === 'summary');
+ok('summary stops after 5,000 markers and says the count is a minimum',
+  sum.flagged === 5000 && sum.complete === false && hooks[0].text.includes('5000 or more visitors'));
+hooks.length = 0; logged.length = 0;
+await withHook(() => worker.scheduled({ scheduledTime: Date.parse('2001-01-02T00:10:00Z') }, env, ctx));
+ok('a day with no flags gives a short "no visitor flagged" summary', hooks.length === 1 && hooks[0].flagged === 0 &&
+  hooks[0].day === '2001-01-01' && hooks[0].text.includes('no visitor flagged'));
+env = mk('shadow');
+env.DAILY_SUMMARY = 'on';
+logged.length = 0; hooks.length = 0;
+await withHook(() => worker.scheduled(tomorrow, env, ctx));
+ok('without a webhook the summary is logged only', logged.some(l => l.event === 'summary') && hooks.length === 0);
+env = mk('shadow'); // DAILY_SUMMARY is "off" here
+env.ALERT_WEBHOOK = 'https://hook.test/x';
+env.puts = 0; hooks.length = 0; logged.length = 0;
+await withHook(async () => { await call(env, '/.git/HEAD', '37.0.1.1'); await worker.scheduled(tomorrow, env, ctx); });
+ok('DAILY_SUMMARY off: no marker written, no summary sent',
+  env.puts === 1 && ![...env.store.keys()].some(k => k.startsWith('seen:')) && !logged.some(l => l.event === 'summary') && hooks.length === 1);
+env = mk('block');
+env.DAILY_SUMMARY = 'on';
+env.GUARD.list = async () => { throw new Error('KV down'); };
+logged.length = 0;
+let threw = false;
+try { await worker.scheduled(tomorrow, env, ctx); } catch { threw = true; }
+ok('summary fails quietly when KV is down', !threw && logged.some(l => l.event === 'error' && l.where === 'summary'));
+env = mk('block');
+env.DAILY_SUMMARY = 'on';
+env.KV_WRITES_PER_MINUTE = '2'; // marker writes stop at half the budget
+Date.now = () => realNow() + 7 * 60000; // a minute in which nothing has been written yet
+r = await call(env, '/.git/HEAD', '37.0.2.1');
+Date.now = realNow;
+ok('low write budget: the flag is stored, the marker is the write that is dropped',
+  r.status === 200 && env.store.has('block:37.0.2.1') && !env.store.has(`seen:${today}:37.0.2.1`));
+ok('and the visitor is still blocked', (await call(env, '/pricing', '37.0.2.1')).status === 403);
+env = mk('block');
+env.DAILY_SUMMARY = 'on';
+env.GUARD.put = async () => { throw new Error('kv down'); };
+ok('marker write failure does not break the decoy answer', (await call(env, '/.git/HEAD', '37.0.3.1')).status === 200);
+
+// Sensitive routes named by the owner (SENSITIVE_PATHS)
+const statusFor = map => p => (p in map ? new Response('x', { status: map[p] }) : null);
+env = mk('block');
+originOverride = statusFor({ '/api/users': 403, '/api/export': 401, '/admin/api/keys': 403 });
+for (let i = 0; i < 4; i++) await call(env, '/api/users', '38.0.0.1');
+ok('SENSITIVE_PATHS empty: refusals on ordinary routes are not strikes', (await call(env, '/', '38.0.0.1')).status === 200);
+env = mk('block');
+env.SENSITIVE_PATHS = '/api/users, /API/Export/ ,/admin/api/*';
+await call(env, '/api/users', '38.0.1.1');
+await call(env, '/api/export', '38.0.1.1');
+ok('two refusals on sensitive routes do not flag yet', (await call(env, '/', '38.0.1.1')).status === 200);
+await call(env, '/admin/api/keys', '38.0.1.1');
+ok('three refusals on sensitive routes flag (exact, case and slash, prefix)', (await call(env, '/', '38.0.1.1')).status === 403);
+ok('the flag names the sensitive route', JSON.parse(env.store.get('block:38.0.1.1')).reason.includes('route marked sensitive'));
+originOverride = statusFor({ '/api/users': 200, '/api/usersx': 403, '/admin/apiary': 403, '/admin/api': 403 });
+for (let i = 0; i < 4; i++) await call(env, '/api/users', '38.0.2.1');
+ok('a sensitive route that answers 200 is no strike', (await call(env, '/', '38.0.2.1')).status === 200);
+for (let i = 0; i < 4; i++) { await call(env, '/api/usersx', '38.0.3.1'); await call(env, '/admin/apiary', '38.0.3.1'); }
+ok('look-alike paths outside the list are not sensitive', (await call(env, '/', '38.0.3.1')).status === 200);
+for (let i = 0; i < 3; i++) await call(env, '/admin/api', '38.0.4.1');
+ok('a prefix entry covers the path itself', (await call(env, '/', '38.0.4.1')).status === 403);
+env = mk('block');
+env.SENSITIVE_PATHS = '/*,/,<bad>,/ok path,/api/users';
+originOverride = statusFor({ '/staffroom': 403, '/api/users': 403 });
+for (let i = 0; i < 4; i++) await call(env, '/staffroom', '38.0.5.1');
+ok('"/*" and malformed entries are ignored, not treated as everything', (await call(env, '/', '38.0.5.1')).status === 200);
+for (let i = 0; i < 3; i++) await call(env, '/api/users', '38.0.5.2');
+ok('valid entries next to bad ones still work', (await call(env, '/', '38.0.5.2')).status === 403);
+
+// Changed retry after an error on a sensitive route (slow agents, no burst)
+env = mk('block');
+env.SENSITIVE_PATHS = '/api/run,/api/export';
+env.STRIKE_LIMIT = '1';
+let runStatus = 502;
+originOverride = p => (p === '/api/run' || p === '/api/export' ? new Response('x', { status: runStatus }) : null);
+const post = (ip, text, path = '/api/run') => call(env, path, ip, { method: 'POST', body: text, headers: { 'content-length': String(text.length) } });
+await post('38.1.0.1', 'cmd=a');
+await post('38.1.0.1', 'cmd=a');
+ok('the same request repeated after an error is no strike', (await call(env, '/', '38.1.0.1')).status === 200);
+runStatus = 200;
+await post('38.1.0.1', 'cmd=abcdef');
+ok('a changed request after an error on a sensitive route is a strike', (await call(env, '/', '38.1.0.1')).status === 403);
+ok('and the flag says so', JSON.parse(env.store.get('block:38.1.0.1')).reason.includes('changed retry'));
+await post('38.1.1.1', 'cmd=a');
+await post('38.1.1.1', 'cmd=abcdef');
+ok('a changed request after a success is no strike', (await call(env, '/', '38.1.1.1')).status === 200);
+env.STRIKE_LIMIT = '2';
+runStatus = 400;
+await post('38.1.2.1', 'a'); await post('38.1.2.1', 'ab'); await post('38.1.2.1', 'abc'); await post('38.1.2.1', 'abcd');
+ok('several corrections on one route within ten minutes count once', (await call(env, '/', '38.1.2.1')).status === 200);
+await post('38.1.2.1', 'a', '/api/export'); await post('38.1.2.1', 'ab', '/api/export');
+ok('a changed retry on a second sensitive route is a second strike', (await call(env, '/', '38.1.2.1')).status === 403);
+await post('38.1.3.1', 'a'); await post('38.1.3.1', 'ab');
+ok('one changed retry is one strike', !env.store.has('block:38.1.3.1') && env.store.get('strikes:38.1.3.1') === '1');
+Date.now = () => realNow() + 11 * 60000;
+await post('38.1.3.1', 'abc'); await post('38.1.3.1', 'abcd');
+Date.now = realNow;
+// (The test store never expires the first strike, so the second one reaches the limit of 2.)
+ok('after ten minutes a changed retry on the same route counts again', env.store.has('block:38.1.3.1'));
+env = mk('block');
+env.STRIKE_LIMIT = '1';
+originOverride = p => (p === '/api/run' ? new Response('x', { status: 400 }) : null);
+await post('38.1.4.1', 'a'); await post('38.1.4.1', 'ab');
+ok('changed retries are not counted when SENSITIVE_PATHS is empty', (await call(env, '/', '38.1.4.1')).status === 200);
+env.SENSITIVE_PATHS = '/api/run';
+env.puts = 0;
+await post('38.1.5.1', 'a');
+ok('remembering the last request costs no KV write', env.puts === 0);
+originOverride = null;
+
+// Per-site filler values in the decoys
+{
+  const read = async (secret, path, ip) => {
+    const e = mk('shadow'); e.HONEY_SECRET = secret;
+    return (await call(e, path, ip)).text();
+  };
+  const envA = await read('site-a-secret', '/.env', '39.1.1.1');
+  const envA2 = await read('site-a-secret', '/.env', '39.1.1.2');
+  const envB = await read('site-b-secret', '/.env', '39.1.1.3');
+  const host = t => /^DB_HOST=(.+)$/m.exec(t)?.[1];
+  const dbUser = t => /^DB_USER=(.+)$/m.exec(t)?.[1];
+  ok('decoy database address is a private 10.x address',
+    /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host(envA)) && host(envA).split('.').every(n => +n <= 255) &&
+    +host(envA).split('.')[3] >= 2 && +host(envA).split('.')[3] <= 251);
+  ok('filler values are the same for every visitor of one site',
+    host(envA) === host(envA2) && dbUser(envA) === dbUser(envA2));
+  ok('filler values differ between sites', host(envA) !== host(envB));
+  ok('bait in the decoy still differs per visitor',
+    /API_SECRET_KEY=(.+)/.exec(envA)[1] !== /API_SECRET_KEY=(.+)/.exec(envA2)[1]);
+  const gitA = await read('site-a-secret', '/.git/config', '39.1.2.1');
+  const logA = await read('site-a-secret', '/.git/logs/HEAD', '39.1.2.2');
+  const gitB = await read('site-b-secret', '/.git/config', '39.1.2.3');
+  const remote = /url = https:\/\/([a-z_]+):dg_live_[a-f0-9]{32}@([a-z.]+)\/([a-z]+)\.git/.exec(gitA);
+  ok('decoy Git remote has a user, a key and a host', !!remote);
+  ok('decoy Git host ends in .internal, so it can never be a real machine',
+    /^[a-z]+\.[a-z]+\.internal$/.test(remote[2]));
+  ok('Git config and Git log name the same host, user and repository',
+    logA.includes(` ${remote[1]} <${remote[1]}@${remote[2]}> `) &&
+    logA.includes(`clone: from https://${remote[2]}/${remote[3]}.git`));
+  ok('Git host differs between sites',
+    /@([a-z.]+)\//.exec(gitB)[1] !== remote[2] || /https:\/\/([a-z_]+):/.exec(gitB)[1] !== remote[1]);
+  ok('no decoy carries the old fixed strings',
+    ![envA, envB, gitA, logA, gitB].some(t => /10\.0\.3\.12|internal\.example/.test(t)));
+  const before = (await read('test-secret', '/.env', '39.1.3.1'));
+  ok('default test site also gets filler values', !!host(before) && !!dbUser(before));
+}
 
 process.exit(fail ? 1 : 0);
