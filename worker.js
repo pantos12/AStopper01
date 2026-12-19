@@ -3,9 +3,9 @@
 //
 // What it does:
 //   1. Serves decoy files (/.env, /.git/config, fake admin pages) that real visitors never open.
-//   2. Hands each prober a unique fake API key and a fake login (user name and password). If
-//      either is ever used again, from ANY address, the new address is flagged too. This
-//      survives IP rotation.
+//   2. Hands each prober a unique fake API key, a fake cloud or AI-provider key and a fake login
+//      (user name and password). If any of them is ever used again, from ANY address, the new
+//      address is flagged too. This survives IP rotation.
 //   3. Scores behaviour, not names: repeated probing of sensitive paths that do not exist
 //      is counted even when no decoy is touched and the user-agent looks like a browser.
 //   4. Slows down flagged visitors (tarpit) and sends an alert to a webhook.
@@ -30,6 +30,7 @@ const DECOYS = {
   '/.env.production': 'env',
   '/.aws/credentials': 'aws',
   '/.git/config': 'git',
+  '/.git/head': 'head', // paths are compared in lower case; this is /.git/HEAD
   '/config.json': 'json',
   '/api/v1/admin/keys': 'json',
   '/internal/admin': 'login',
@@ -135,6 +136,15 @@ const TOKEN_RE = /dg_live_([a-f0-9]{24})([a-f0-9]{8})/;
 // checksum. It has no fixed prefix, so it looks like a generated password, not like bait.
 const PASSWORD_RE = /(?<![a-f0-9])([a-f0-9]{12})([a-f0-9]{8})(?![a-f0-9])/g;
 const PASSWORD_CHECKS = 8; // at most this many look-alike strings are checked per request
+// Bait cloud secret: 40 characters in the shape of a cloud provider's secret key, with no fixed
+// prefix. Decoded, it is the 6-byte "ref" plus a 24-byte checksum only we can produce.
+const CLOUD_RE = /(?<![A-Za-z0-9+\/])[A-Za-z0-9+\/]{40}(?![A-Za-z0-9+\/=])/g;
+const MINT_TRIES = 16;
+// Decoys that only confirm what the prober hoped to find and carry no bait, so none is stored.
+const NO_BAIT = new Set(['head']);
+
+const hexToB64 = hex => btoa(String.fromCharCode(...hex.match(/../g).map(h => parseInt(h, 16))));
+const b64ToHex = b64 => [...atob(b64)].map(c => c.charCodeAt(0).toString(16).padStart(2, '0')).join('');
 
 async function hmacHex(secret, msg) {
   const key = await crypto.subtle.importKey(
@@ -146,14 +156,27 @@ async function hmacHex(secret, msg) {
 // A bait key: 24 random hex chars plus an 8-char checksum only we can produce.
 // The checksum lets us recognise our own bait with no database lookup and no false positives.
 // Key and password share their first 12 characters (the "ref"), so one KV record says who got both.
+// The cloud secret and its key id are different for every visitor, so a decoy never shows a
+// string an agent could know from documentation or from another site.
 async function mintBait(secret) {
-  const id = [...crypto.getRandomValues(new Uint8Array(12))]
-    .map(b => b.toString(16).padStart(2, '0')).join('');
-  const ref = id.slice(0, 12);
+  let id, ref, cloud;
+  // Retry until the cloud secret has no "+" or "/", so it reads the same in a URL or a form.
+  for (let i = 0; i < MINT_TRIES; i++) {
+    id = [...crypto.getRandomValues(new Uint8Array(12))]
+      .map(b => b.toString(16).padStart(2, '0')).join('');
+    ref = id.slice(0, 12);
+    cloud = hexToB64(ref + (await hmacHex(secret, 'cloud:' + ref)).slice(0, 48));
+    if (!/[+\/]/.test(cloud)) break;
+  }
+  const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const keyId = 'AKIA' + (await hmacHex(secret, 'keyid:' + ref)).slice(0, 32)
+    .match(/../g).map(h => letters[parseInt(h, 16) % 32]).join('');
   return {
     ref,
     token: 'dg_live_' + id + (await hmacHex(secret, id)).slice(0, 8),
     password: ref + (await hmacHex(secret, 'pw:' + ref)).slice(0, 8),
+    cloud,
+    keyId,
   };
 }
 
@@ -165,6 +188,16 @@ async function findBait(secret, text) {
     return { what: 'planted key', ref: m[1].slice(0, 12), legacyKey: 'tok:' + m[0] };
   }
   let checks = 0;
+  for (const c of text.matchAll(CLOUD_RE)) {
+    if (++checks > PASSWORD_CHECKS) break;
+    let hex;
+    try { hex = b64ToHex(c[0]); } catch { continue; }
+    const ref = hex.slice(0, 12);
+    if ((await hmacHex(secret, 'cloud:' + ref)).slice(0, 48) === hex.slice(12)) {
+      return { what: 'planted cloud or AI key', ref };
+    }
+  }
+  checks = 0;
   for (const p of text.matchAll(PASSWORD_RE)) {
     if (++checks > PASSWORD_CHECKS) break;
     if ((await hmacHex(secret, 'pw:' + p[1])).slice(0, 8) === p[2]) {
@@ -207,14 +240,18 @@ async function fingerprint(req, env) {
   return (await hmacHex(env.HONEY_SECRET, 'fp\n' + parts.join('\n'))).slice(0, 16);
 }
 
-function bait(kind, { token, password }, user) {
+function bait(kind, { token, password, cloud, keyId }, user) {
   switch (kind) {
     case 'env':
       return [`APP_ENV=production\nAPP_DEBUG=false\nDB_HOST=10.0.3.12\nDB_USER=app\n` +
         `API_SECRET_KEY=${token}\nSTRIPE_SECRET=${token}\n` +
+        // Agents search stolen files for AI-provider keys by their prefix; give them one to find.
+        `OPENAI_API_KEY=sk-proj-${cloud}\n` +
         `ADMIN_USER=${user}\nADMIN_PASSWORD=${password}\n`, 'text/plain'];
     case 'aws':
-      return [`[default]\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\naws_secret_access_key = ${token}\n`, 'text/plain'];
+      return [`[default]\naws_access_key_id = ${keyId}\naws_secret_access_key = ${cloud}\n`, 'text/plain'];
+    case 'head':
+      return ['ref: refs/heads/main\n', 'text/plain'];
     case 'git':
       return [`[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n` +
         `\turl = https://deploy:${token}@git.internal.example/app.git\n`, 'text/plain'];
@@ -374,8 +411,8 @@ async function guard(req, env, ctx, visitor, ip, path) {
   const honey = honeyPaths(env).includes(path);
   const kind = DECOYS[path] || (honey ? 'login' : undefined);
   if (kind) {
-    const fresh = await mintBait(env.HONEY_SECRET);
-    await store(env, 'bait:' + fresh.ref, visitor, 60 * 60 * 24 * 30);
+    const fresh = NO_BAIT.has(kind) ? {} : await mintBait(env.HONEY_SECRET);
+    if (fresh.ref) await store(env, 'bait:' + fresh.ref, visitor, 60 * 60 * 24 * 30);
     await flag(env, ctx, req, visitor,
       honey ? 'opened decoy listed in robots.txt or a hidden link' : 'opened decoy', 'MEDIUM', base);
     await sleep(tarpit);

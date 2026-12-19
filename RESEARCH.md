@@ -234,3 +234,56 @@ was taken, which earlier Elastic and NCSC notes on proxy rotation already suppor
     With no ASN on the request the Worker behaves as before.
   - Limit: a client that changes network or user-agent between requests is not linked.
 - Tests: 82 -> 99, all passing.
+
+## 2026-12-19 (sixth run, 00:55 UTC)
+
+What was new since the fifth entry (four hours earlier; 7 lookups, two reports read for the first
+time):
+
+- **Four agent-driven break-ins, from the victims' side.** HarfangLab investigated four Linux
+  server intrusions it attributes to AI agents (framework unknown). On one site the agent found
+  an exposed Git folder three seconds after its first request, downloaded the whole repository in
+  under half a minute and was requesting paths known only from the source code a minute later. On
+  another it noticed a debug profiler within forty seconds. Commands came every few seconds, in
+  batches, with pauses before each new step. The agents searched stolen files for AI-provider keys
+  by their well-known prefixes and for environment variables named after AI providers, and checked
+  which security products were present. Lesson for this project: Git metadata is among the very
+  first things asked for, so every common Git path should be a tripwire, and bait is most likely
+  to be picked up when it has the shape agents search for.
+  [HarfangLab](https://harfanglab.io/insidethelab/same-techniques-new-tempo-lessons-from-ai-driven-intrusions/)
+  (first two thirds read)
+- **A sober view of behavioural signals.** CYFIRMA's review of public reporting (17 Dec) says no
+  behavioural sign has been shown to be unique to AI agents: bursts, retries with changes and
+  repeated discovery also come from fuzzers and ordinary scanners, and names in user-agents decay
+  fastest because the operator can change them in seconds. It recommends unique decoy credentials
+  that no real process needs, labelling alerts as suspicious automation and not as "AI detected",
+  and testing detections without a rate threshold because some agents work below one command a
+  minute. It also notes decoys can be recognised. Consistent with how AStopper01 words its alerts
+  and with flagging on bait instead of on speed.
+  [CYFIRMA](https://www.cyfirma.com/research/agentic-ai-behavioural-residue/)
+  (model and detection sections read)
+- **Headlines only, not read:** a Sophos explainer on ARTEX stressing behaviour over signatures
+  ([link](https://www.sophos.com/en-us/cybersecurity-explained/what-is-artex)); Okta naming a
+  state-aligned group using such frameworks against chip makers and media (search snippet).
+- X search for 18 to 19 December returned nothing. The Reddit search for the past week returned
+  only threads already listed, plus one practitioner comment (snippet only) about banning on
+  decoy hits and repeated 401/403/404 answers, which is what the strike counter does.
+- **Seen and not adopted:** the hack-back script on r/netsec again; stays rejected.
+
+What changed because of it:
+
+- **Bait in the shape agents look for, with nothing recognisable** (from "New ideas": make bait
+  less recognisable; also part of backlog item "randomised bait values"). Choices made:
+  - The cloud credentials decoy no longer shows the documentation example key id. Key id and
+    secret are generated per visitor and look like real ones (20 and 40 characters).
+  - The secret carries a hidden checksum instead of a prefix, so it is recognised when it comes
+    back in a URL, header or small body from any address, and the alert names who first got it.
+    It is generated without "+" or "/" so it reads the same in a URL or a form.
+  - The `.env` decoy gains an AI-provider key line built from the same secret, because agents
+    search stolen files for those prefixes. The classic `dg_live_` key stays in the other decoys
+    for now (see backlog).
+  - Cost: no extra KV writes; up to 8 extra checksum calculations on requests that contain
+    40-character strings. Limit: a key tried against the provider itself is never seen here.
+- **`/.git/HEAD` is a decoy.** It answers like a real repository and flags at once. It carries no
+  bait, so it costs one KV write instead of two (three with a fingerprint).
+- Tests: 99 -> 117, all passing.

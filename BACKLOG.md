@@ -23,6 +23,9 @@ One or two items are taken per automatic run, top first unless research says oth
       settings; strikes add up across addresses, a flagged client's next strike from a new
       address flags at once; never blocks on the fingerprint alone (2026-12-18, fifth run;
       source: Elastic, NCSC on proxy rotation).
+- [x] Bait less recognisable, part one: per-visitor cloud key id and secret with a hidden
+      checksum, AI-provider key line in the `.env` decoy; `/.git/HEAD` decoy (2026-12-19, sixth
+      run; sources: CSA note, HarfangLab).
 
 ## Open
 
@@ -35,10 +38,10 @@ One or two items are taken per automatic run, top first unless research says oth
 
 ## New ideas from research
 
-- [ ] Make bait less recognisable: the AWS decoy uses the well-known documentation example key id,
-      and every planted key has the fixed `dg_live_` prefix; a deception-aware agent can spot both.
-      Generate key ids per visitor and use stack-typical key shapes. (Source: CSA note, ARTEX-ymh
-      fork analysis, 2026-12-18.) Needs care: the prefix is how planted keys are found again.
+- [ ] Make bait less recognisable, part two: the classic planted key still has the fixed
+      `dg_live_` prefix in the `.env`, Git, JSON, SQL and sign-in decoys. Part one (cloud and AI
+      key with a hidden checksum) was done on 2026-12-19. Decision for Djuro: drop `dg_live_`
+      entirely in favour of checksum-only keys, or keep it as an easy string to search logs for.
 - [ ] Mapping signature: API-docs fetch (swagger/openapi) followed at once by an invented path
       should count double. (Source: Wiz via SOC Prime.)
 - [ ] Client-mix signal: three or more client families (curl, Python, browser, Go) from one visitor
@@ -90,6 +93,15 @@ One or two items are taken per automatic run, top first unless research says oth
       Same item as "Client-mix signal" above; needs in-memory per-request counting.
 - [ ] README note: blocking an address does not end a session or token an agent already obtained;
       owners should revoke those after a flag. (Source: CyberLearner, 2026-12-18.)
+- [ ] More Git tripwires: `/.git/index`, `/.git/packed-refs`, `/.git/logs/HEAD` and object paths
+      as decoys, with answers that stay consistent with each other so a full download attempt
+      keeps the agent busy. (Source: HarfangLab, an agent pulled a whole repository in under half
+      a minute, 2026-12-19.)
+- [ ] Source-reading follow-up: an agent that has read source code asks for real but unlinked
+      paths within a minute; the sensitive-route setting above is the natural place to catch it.
+      (Source: HarfangLab.)
+- [ ] Alert wording: keep calling flags "suspicious automation", never "AI detected". Already the
+      case; keep it that way in the daily summary. (Source: CYFIRMA.)
 
 ## Rejected
 

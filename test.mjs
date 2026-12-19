@@ -346,4 +346,64 @@ originCalls = 0;
 r = await callCf(env, '/old.zip', '19.0.0.1', { asn: 64506, ...tls }, curl);
 ok('a failing fingerprint lookup fails open', r.status === 404 && originCalls === 1);
 
+// Bait that does not look like bait: per-visitor cloud key id and secret, AI-provider key
+env = mk('block');
+r = await call(env, '/.aws/credentials', '30.0.0.1');
+const aws1 = await r.text();
+const awsId = /aws_access_key_id = (AKIA[A-Z2-7]{16})\n/.exec(aws1)?.[1];
+const awsSecret = /aws_secret_access_key = ([A-Za-z0-9]{40})\n/.exec(aws1)?.[1];
+ok('cloud decoy has a key id and a 40-character secret in the usual shape', !!awsId && !!awsSecret);
+ok('cloud decoy shows no documentation example and no fixed bait prefix',
+  !aws1.includes('EXAMPLE') && !aws1.includes('dg_live_'));
+const aws2 = await (await call(env, '/.aws/credentials', '30.0.0.2')).text();
+ok('key id and secret differ for every visitor',
+  !aws2.includes(awsId) && !aws2.includes(awsSecret) && /AKIA[A-Z2-7]{16}/.test(aws2));
+r = await call(env, '/api/login', '30.0.0.3', { method: 'POST', body: 'secret=' + awsSecret,
+  headers: { 'content-length': String(7 + awsSecret.length) } });
+ok('planted cloud secret from a new address is caught', r.status === 403);
+ok('and names the visitor who first received it',
+  JSON.parse(env.store.get('block:30.0.0.3')).reason.includes('30.0.0.1'));
+r = await call(env, '/pricing?key=' + awsSecret, '30.0.0.4');
+ok('planted cloud secret in a query string is caught', r.status === 403);
+const swap = c => (c === 'A' ? 'B' : 'A');
+const forged = awsSecret.slice(0, 39) + swap(awsSecret[39]);
+r = await call(env, '/pricing', '30.0.0.5', { headers: { 'x-api-key': forged } });
+ok('a look-alike 40-character secret is ignored', r.status === 200 && !env.store.has('block:30.0.0.5'));
+r = await call(env, '/pricing', '30.0.0.6', { headers: { cookie: 'sid=' + 'Q'.repeat(40) + '; t=' + 'x'.repeat(41) + '; bad=' + '/'.repeat(40) } });
+ok('ordinary long cookie values are ignored', r.status === 200 && !env.store.has('block:30.0.0.6'));
+const envFile = await (await call(env, '/.env', '30.0.0.7')).text();
+const aiKey = /OPENAI_API_KEY=(sk-proj-[A-Za-z0-9]{40})\n/.exec(envFile)?.[1];
+ok('.env decoy carries an AI-provider key', !!aiKey);
+r = await call(env, '/v1/models', '30.0.0.8', { headers: { authorization: 'Bearer ' + aiKey } });
+ok('planted AI-provider key from a new address is caught', r.status === 403 &&
+  JSON.parse(env.store.get('block:30.0.0.8')).reason.includes('30.0.0.7'));
+ok('.env decoy still carries the classic key and the bait login',
+  /dg_live_[a-f0-9]{32}/.test(envFile) && /ADMIN_PASSWORD=[a-f0-9]{20}\n/.test(envFile));
+let plain = true;
+for (let i = 0; i < 30; i++) {
+  const t = await (await call(env, '/.aws/credentials', '31.0.0.' + i)).text();
+  if (!/aws_secret_access_key = [A-Za-z0-9]{40}\n/.test(t)) plain = false;
+}
+ok('cloud secrets never contain characters that change in a URL or form', plain);
+
+// Git HEAD decoy
+env = mk('block');
+let before2 = env.puts;
+r = await call(env, '/.git/HEAD', '32.0.0.1');
+ok('/.git/HEAD answers like a real repository', r.status === 200 && (await r.text()) === 'ref: refs/heads/main\n');
+ok('and flags the prober at once', (await call(env, '/pricing', '32.0.0.1')).status === 403);
+ok('and stores no bait record (one write, not two)', env.puts - before2 === 1 &&
+  ![...env.store.keys()].some(k => k.startsWith('bait:')));
+originCalls = 0;
+r = await call(env, '/.git/HEAD', '9.9.9.9');
+ok('allowlisted scanner still reaches the origin for /.git/HEAD', r.status === 404 && originCalls === 1);
+env = mk('shadow');
+r = await call(env, '/.git/head', '32.0.0.2');
+ok('shadow mode: Git HEAD decoy recorded, visitor not blocked',
+  r.status === 200 && env.store.has('block:32.0.0.2') && (await call(env, '/pricing', '32.0.0.2')).status === 200);
+env = mk('block');
+env.GUARD.put = async () => { throw new Error('kv down'); };
+r = await call(env, '/.aws/credentials', '33.0.0.1');
+ok('cloud decoy still answers when KV writes fail', r.status === 200 && /AKIA[A-Z2-7]{16}/.test(await r.text()));
+
 process.exit(fail ? 1 : 0);
