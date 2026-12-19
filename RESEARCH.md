@@ -402,3 +402,64 @@ What changed because of it:
   (ccba904) went out on a run where the older test failed, because the commit command did not
   stop on the failure. The fix followed in the next commit, checked with 30 full test runs.
 - Tests: 135 -> 165, all passing.
+
+## 2026-12-19 (ninth run, 15:55 UTC)
+
+What was new since the eighth entry (five hours earlier; 6 lookups, two reports read for the
+first time). Setup note: this session had no tool to attach the repository; it was already
+attached and cloned, so the run went ahead.
+
+- **A slow agent, measured from the defender's side.** Aviatrix ran ARTEX against its own
+  two-host range with sensors on both sides. The edge saw only 12 requests in 22 minutes, with
+  gaps from about ten seconds to over five minutes (about a minute and three quarters in the
+  middle), so a detector that counts requests per minute would have seen nothing. What stood out
+  was the sequence: the agent kept returning to one path, got errors (a 502, a 400), changed the
+  request and then succeeded. Their suggested pattern is three or more requests to one sensitive
+  path in ten minutes with at least two different answers and two different payloads, and they
+  say plainly that it needs tuning for applications that retry on their own, and that it shows
+  adaptive automation, not "AI". The user-agent in their run was a lab marker, not a default.
+  Supervised lab test by a vendor, one run; a direction, not a benchmark.
+  [Aviatrix](https://aviatrix.ai/threat-research-center/research-insights/autonomous-ai-attack-chain-case-study/)
+  (summary, edge and detection sections read; the host-side patterns need process logs a Worker
+  does not have)
+- **Palo Alto Networks on the DIVD break-in and its own test (17 Dec).** Almost all of it is
+  about what happens on servers after a break-in, which a Worker cannot see. Two points apply
+  here: the closing advice to remove machine-readable maps of a site (API documents and the
+  like), require sign-in everywhere and detect by behaviour, because the framework is forked too
+  widely for indicators to keep up; and one more example of the default naming (an API key and an
+  account the agent created for itself, both starting with the framework name). The article is
+  largely a product pitch; the incident facts come from DIVD's published forensic report, which
+  was not opened.
+  [Palo Alto Networks](https://www.paloaltonetworks.com/blog/security-operations/artex-breached-divd-in-1-3-seconds-cortex-stopped-the-same-ai-swarm-at-stage-1/)
+  (parts 1 and conclusion read)
+- **Headlines only, not read:** the ThreatDefence rules repository now lists a general
+  path-guessing rule with Microsoft's threshold (50 different paths with four in five refused or
+  missing, or 100 paths and 50 client errors, from one client in a minute)
+  ([GitHub](https://github.com/ThreatDefence/agentic-attack-detections); listing only, nothing
+  copied); an Okta write-up on how attackers use these frameworks (search snippet, link not
+  resolved).
+- X search for 19 December returned nothing. The Reddit search for the past day returned nothing.
+- **Seen and not adopted:** nothing offensive turned up this run. Aviatrix's query sketches were
+  read for the pattern only; no code was copied.
+
+What changed because of it:
+
+- **Sensitive routes** (from "New ideas": sensitive-route setting; sources Harness, HarfangLab and
+  now Aviatrix). New var `SENSITIVE_PATHS`, empty by default, so nothing changes until Djuro
+  fills it in. Choices made:
+  - Comma-separated paths; a trailing `*` covers the path and everything under it. Only plain
+    path characters, at most 20 entries; `/` and `/*` are ignored so the whole site can never be
+    marked by mistake.
+  - A request to a listed route that the site refuses (401 or 403) is one strike.
+  - A request to a listed route that failed (any 4xx or 5xx) and comes back changed (other
+    method, query or body size) within ten minutes is one strike. At most one such strike per
+    visitor and route in ten minutes, so a person correcting a form twice is not flagged for it.
+    The same request simply repeated is not counted.
+  - Cost: no KV write beyond the usual one per strike; the last request per visitor and route is
+    remembered in memory only, so it is per Worker instance and lost on restart. Body size is
+    taken from the content-length header; bodies are not read for this.
+  - Limits: with the default `STRIKE_LIMIT` of 3, changed retries on one route alone do not
+    flag; they add to refusals and other strikes. A sign-in page must not be listed.
+  - `wrangler.toml` gained the `SENSITIVE_PATHS` line. Route, KV id and secrets are untouched.
+    Nothing was deployed.
+- Tests: 165 -> 184, all passing (suite run 12 times before the commit).

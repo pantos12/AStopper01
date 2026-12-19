@@ -35,6 +35,9 @@ One or two items are taken per automatic run, top first unless research says oth
       guidance to send edge events to detection tools).
 - [x] The frameworks' default "artex/artx + number + role" names count as a self-named tool: in a
       user-agent always, in a URL only on an error answer (2026-12-19, eighth run; source: AWS).
+- [x] Sensitive-route setting (`SENSITIVE_PATHS`, empty by default): a refused request, or a
+      changed retry after an error, on a route the owner lists is a strike (2026-12-19, ninth
+      run; sources: Harness hunt, HarfangLab, Aviatrix case study).
 
 ## Open
 
@@ -68,8 +71,6 @@ One or two items are taken per automatic run, top first unless research says oth
       setting to avoid false positives.
 - [ ] Keep any future delay or "fake win" decoy static (no model calls, no per-request cost).
       (Source: AgentsPulse summary of Tracebit studies.)
-- [ ] Sensitive-route setting: let the owner list paths (user listing, export, admin API) where a
-      single refused request counts as a strike. (Source: Harness hunt, 2026-12-18.)
 - [ ] Burst-and-error signal: many different paths with a high share of 4xx answers from one
       visitor in a minute as a strike. (Source: NCSC.) Needs in-memory counting to stay inside the
       write budget.
@@ -116,8 +117,8 @@ One or two items are taken per automatic run, top first unless research says oth
       visitor (sub-agents repeating each other). Weak on its own; a possible half strike.
       (Source: FBI flash alert as summarised by Netwrix, 2026-12-19.)
 - [ ] Source-reading follow-up: an agent that has read source code asks for real but unlinked
-      paths within a minute; the sensitive-route setting above is the natural place to catch it.
-      (Source: HarfangLab.)
+      paths within a minute. The sensitive-route setting (done 2026-12-19) catches it only when
+      those paths are listed and refuse the request. (Source: HarfangLab.)
 - [ ] Alert wording: keep calling flags "suspicious automation", never "AI detected". Already the
       case; keep it that way in the daily summary. (Source: CYFIRMA.)
 - [ ] Daily summary follow-ups. Decisions for Djuro: keep it on by default (one more KV write per
@@ -131,6 +132,19 @@ One or two items are taken per automatic run, top first unless research says oth
 - [ ] Edge blocking note for the WAF-list item: AWS and others now ship managed address lists
       for these frameworks, but AWS itself says addresses changed from one incident to the next
       and names lasted longer. Supports pushing only our own flagged addresses, short-lived.
+- [ ] Sensitive-route follow-ups. Decisions for Djuro: which routes to list in
+      `SENSITIVE_PATHS` (it is empty, so the new signals are off until he fills it in); whether
+      a changed retry should count more than once per route in ten minutes (now once, to spare
+      people correcting a form; one vendor run showed an agent needing only a handful of
+      requests). Not done: comparing request bodies by content instead of by size; a shared
+      count between Worker instances. (Source: Aviatrix, 2026-12-19.)
+- [ ] Hints agents plan from: a README note advising owners to take API documents, source maps
+      and similar machine-readable maps off the public site where they can, alongside the decoy
+      OpenAPI idea above. (Sources: Palo Alto Networks conclusion, Daylight outline.)
+- [ ] Path-guessing volume signal with published numbers: 50 different paths with four in five
+      answered 404, 401 or 403 from one client in a minute. Same item as "Burst-and-error
+      signal" above. (Source: ThreatDefence repository listing citing Microsoft, 2026-12-19;
+      listing only.)
 
 ## Rejected
 

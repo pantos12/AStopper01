@@ -26,5 +26,6 @@ BAIT_USER = "svc_deploy"      # user name shown next to the bait password; pick 
 HONEY_HINTS = "robots"        # "robots" lists honey paths in robots.txt; "all" also adds a hidden link to HTML pages; "off" changes nothing
 HONEY_PATHS = "/internal/admin,/backup.sql,/api/v1/admin/keys"  # decoy paths to advertise; use ones that fit your site and that nothing real uses
 IDENTITY = "on"               # "on" links strikes across addresses by network and client fingerprint; "off" uses the address alone
+SENSITIVE_PATHS = ""          # your own sensitive routes, e.g. "/api/users,/api/export,/admin/api/*"; a refusal or a changed retry after an error there is a strike. Not for sign-in pages
 
 # Secret, set once with hidden input:  npx wrangler secret put HONEY_SECRET

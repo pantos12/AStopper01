@@ -595,4 +595,74 @@ env.DAILY_SUMMARY = 'on';
 env.GUARD.put = async () => { throw new Error('kv down'); };
 ok('marker write failure does not break the decoy answer', (await call(env, '/.git/HEAD', '37.0.3.1')).status === 200);
 
+// Sensitive routes named by the owner (SENSITIVE_PATHS)
+const statusFor = map => p => (p in map ? new Response('x', { status: map[p] }) : null);
+env = mk('block');
+originOverride = statusFor({ '/api/users': 403, '/api/export': 401, '/admin/api/keys': 403 });
+for (let i = 0; i < 4; i++) await call(env, '/api/users', '38.0.0.1');
+ok('SENSITIVE_PATHS empty: refusals on ordinary routes are not strikes', (await call(env, '/', '38.0.0.1')).status === 200);
+env = mk('block');
+env.SENSITIVE_PATHS = '/api/users, /API/Export/ ,/admin/api/*';
+await call(env, '/api/users', '38.0.1.1');
+await call(env, '/api/export', '38.0.1.1');
+ok('two refusals on sensitive routes do not flag yet', (await call(env, '/', '38.0.1.1')).status === 200);
+await call(env, '/admin/api/keys', '38.0.1.1');
+ok('three refusals on sensitive routes flag (exact, case and slash, prefix)', (await call(env, '/', '38.0.1.1')).status === 403);
+ok('the flag names the sensitive route', JSON.parse(env.store.get('block:38.0.1.1')).reason.includes('route marked sensitive'));
+originOverride = statusFor({ '/api/users': 200, '/api/usersx': 403, '/admin/apiary': 403, '/admin/api': 403 });
+for (let i = 0; i < 4; i++) await call(env, '/api/users', '38.0.2.1');
+ok('a sensitive route that answers 200 is no strike', (await call(env, '/', '38.0.2.1')).status === 200);
+for (let i = 0; i < 4; i++) { await call(env, '/api/usersx', '38.0.3.1'); await call(env, '/admin/apiary', '38.0.3.1'); }
+ok('look-alike paths outside the list are not sensitive', (await call(env, '/', '38.0.3.1')).status === 200);
+for (let i = 0; i < 3; i++) await call(env, '/admin/api', '38.0.4.1');
+ok('a prefix entry covers the path itself', (await call(env, '/', '38.0.4.1')).status === 403);
+env = mk('block');
+env.SENSITIVE_PATHS = '/*,/,<bad>,/ok path,/api/users';
+originOverride = statusFor({ '/staffroom': 403, '/api/users': 403 });
+for (let i = 0; i < 4; i++) await call(env, '/staffroom', '38.0.5.1');
+ok('"/*" and malformed entries are ignored, not treated as everything', (await call(env, '/', '38.0.5.1')).status === 200);
+for (let i = 0; i < 3; i++) await call(env, '/api/users', '38.0.5.2');
+ok('valid entries next to bad ones still work', (await call(env, '/', '38.0.5.2')).status === 403);
+
+// Changed retry after an error on a sensitive route (slow agents, no burst)
+env = mk('block');
+env.SENSITIVE_PATHS = '/api/run,/api/export';
+env.STRIKE_LIMIT = '1';
+let runStatus = 502;
+originOverride = p => (p === '/api/run' || p === '/api/export' ? new Response('x', { status: runStatus }) : null);
+const post = (ip, text, path = '/api/run') => call(env, path, ip, { method: 'POST', body: text, headers: { 'content-length': String(text.length) } });
+await post('38.1.0.1', 'cmd=a');
+await post('38.1.0.1', 'cmd=a');
+ok('the same request repeated after an error is no strike', (await call(env, '/', '38.1.0.1')).status === 200);
+runStatus = 200;
+await post('38.1.0.1', 'cmd=abcdef');
+ok('a changed request after an error on a sensitive route is a strike', (await call(env, '/', '38.1.0.1')).status === 403);
+ok('and the flag says so', JSON.parse(env.store.get('block:38.1.0.1')).reason.includes('changed retry'));
+await post('38.1.1.1', 'cmd=a');
+await post('38.1.1.1', 'cmd=abcdef');
+ok('a changed request after a success is no strike', (await call(env, '/', '38.1.1.1')).status === 200);
+env.STRIKE_LIMIT = '2';
+runStatus = 400;
+await post('38.1.2.1', 'a'); await post('38.1.2.1', 'ab'); await post('38.1.2.1', 'abc'); await post('38.1.2.1', 'abcd');
+ok('several corrections on one route within ten minutes count once', (await call(env, '/', '38.1.2.1')).status === 200);
+await post('38.1.2.1', 'a', '/api/export'); await post('38.1.2.1', 'ab', '/api/export');
+ok('a changed retry on a second sensitive route is a second strike', (await call(env, '/', '38.1.2.1')).status === 403);
+await post('38.1.3.1', 'a'); await post('38.1.3.1', 'ab');
+ok('one changed retry is one strike', !env.store.has('block:38.1.3.1') && env.store.get('strikes:38.1.3.1') === '1');
+Date.now = () => realNow() + 11 * 60000;
+await post('38.1.3.1', 'abc'); await post('38.1.3.1', 'abcd');
+Date.now = realNow;
+// (The test store never expires the first strike, so the second one reaches the limit of 2.)
+ok('after ten minutes a changed retry on the same route counts again', env.store.has('block:38.1.3.1'));
+env = mk('block');
+env.STRIKE_LIMIT = '1';
+originOverride = p => (p === '/api/run' ? new Response('x', { status: 400 }) : null);
+await post('38.1.4.1', 'a'); await post('38.1.4.1', 'ab');
+ok('changed retries are not counted when SENSITIVE_PATHS is empty', (await call(env, '/', '38.1.4.1')).status === 200);
+env.SENSITIVE_PATHS = '/api/run';
+env.puts = 0;
+await post('38.1.5.1', 'a');
+ok('remembering the last request costs no KV write', env.puts === 0);
+originOverride = null;
+
 process.exit(fail ? 1 : 0);

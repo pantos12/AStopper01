@@ -22,6 +22,8 @@
 //
 //  10. Writes every log line as one JSON object with the same "app" and "event" fields, and once
 //      a day sends a short summary of the visitors it flagged to the alert webhook.
+//  11. Lets you name your own sensitive routes (SENSITIVE_PATHS). A refused request there, or a
+//      failed request that comes back changed, counts as a strike even with no burst of traffic.
 //
 // Bindings: GUARD (KV namespace). Secret: HONEY_SECRET. Vars: see wrangler.toml.
 
@@ -132,6 +134,45 @@ async function addHints(req, env, path, res) {
       .transform(res);
   }
   return res;
+}
+
+// ---- Sensitive routes ------------------------------------------------------------------------
+// Agents that work slowly (a request every minute or two) never trip a rate limit, and the few
+// requests that matter go to real pages: a user list, an export, an admin API. Only the owner
+// knows which ones those are. SENSITIVE_PATHS lists them, comma-separated; a trailing "*" means
+// "this path and everything under it". Empty (the default) switches both signals off.
+//   - A request there that the site refuses (401 or 403) is one strike.
+//   - A request there that failed (any 4xx or 5xx) and comes back changed (other method, query
+//     or body size) within ten minutes is one strike: trying again differently after an error
+//     is how these agents work. At most one such strike per visitor and path in ten minutes,
+//     so a person correcting a form does not collect several.
+// Do not list a sign-in page: people mistype passwords, and each refusal would be a strike.
+function sensitivePaths(env) {
+  return (env.SENSITIVE_PATHS || '').split(',')
+    .map(s => s.trim().toLowerCase())
+    .filter(p => /^\/[a-z0-9\/._-]*\*?$/.test(p) && p !== '/*' && p !== '/')
+    .slice(0, 20)
+    .map(p => p.endsWith('*')
+      ? { prefix: p.slice(0, -1).replace(/\/+$/, '') }
+      : { exact: p.replace(/\/+$/, '') });
+}
+
+function isSensitive(env, path) {
+  return sensitivePaths(env).some(p => p.exact !== undefined
+    ? path === p.exact
+    : path === p.prefix || path.startsWith(p.prefix + '/'));
+}
+
+// Remembers, in memory only, the last request each visitor sent to a sensitive path. Returns
+// true when this request follows a failed one and differs from it.
+function changedRetry(req, visitor, path, status) {
+  const key = 'retry:' + visitor + ' ' + path;
+  const prev = memoryGet(key);
+  const shape = req.method + ' ' + new URL(req.url).search + ' ' + (req.headers.get('content-length') || '');
+  const now = Date.now();
+  const hit = !!prev && prev.failed && prev.shape !== shape && now - prev.struckAt >= 600000;
+  memoryPut(key, { shape, failed: status >= 400, struckAt: hit ? now : prev ? prev.struckAt : 0 }, 600);
+  return hit;
 }
 
 function decoded(text) {
@@ -537,8 +578,8 @@ async function guard(req, env, ctx, visitor, ip, path) {
   return PASS_AND_COUNT;
 }
 
-// 4. Count scanner-style misses, self-named attack tools, localhost claims on refused requests
-//    and URLs that point at a cloud metadata service.
+// 4. Count scanner-style misses, self-named attack tools, localhost claims on refused requests,
+//    URLs that point at a cloud metadata service, and trouble on the owner's sensitive routes.
 async function countStrike(req, env, ctx, visitor, path, status) {
   const url = new URL(req.url);
   const target = decoded(url.pathname + url.search);
@@ -548,7 +589,10 @@ async function countStrike(req, env, ctx, visitor, path, status) {
   const metadata = METADATA_ADDR.test(target);
   const probe = (status === 404 || status === 403) && PROBE.test(path);
   const spoof = (status === 401 || status === 403) && claimsLoopback(req);
-  if (!namedTool && !probe && !spoof && !metadata) return;
+  const sensitive = isSensitive(env, path);
+  const refused = sensitive && (status === 401 || status === 403);
+  const retried = sensitive && changedRetry(req, visitor, path, status);
+  if (!namedTool && !probe && !spoof && !metadata && !refused && !retried) return;
   const k = 'strikes:' + visitor;
   const n = parseInt((await load(env, k)) || '0', 10) + 1;
   const limit = parseInt(env.STRIKE_LIMIT || '3', 10);
@@ -574,7 +618,10 @@ async function countStrike(req, env, ctx, visitor, path, status) {
   } else if (n >= limit) {
     const what = metadata ? 'strikes, the last one a URL pointing at a cloud metadata service'
       : spoof ? 'strikes, the last one a claim to be localhost to get past a refusal'
-      : namedTool ? 'requests from a self-named attack tool or probes' : 'probes for sensitive paths';
+      : namedTool ? 'requests from a self-named attack tool or probes'
+      : refused ? 'strikes, the last one a refused request to a route marked sensitive'
+      : retried ? 'strikes, the last one a changed retry after an error on a route marked sensitive'
+      : 'probes for sensitive paths';
     await flag(env, ctx, req, visitor, `${n} ${what}`, 'MEDIUM', block);
   } else {
     await store(env, k, String(n), 600, 0.5);
