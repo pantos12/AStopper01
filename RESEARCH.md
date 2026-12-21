@@ -698,3 +698,60 @@ What changed because of it:
 - README: two bullets updated. `wrangler.toml`: one new line (`BLOCK_STATUS = "403"`) and two
   comments reworded; route, KV id and secret untouched. Nothing deployed.
 - Tests: 236 -> 249, all passing (suite run 5 times before the commit).
+
+## 2026-12-21 (fourteenth run, 20:55 UTC)
+
+What was new since the thirteenth entry (five hours earlier; 9 lookups, three pages read in
+full). No `intel/inbox.md` exists.
+
+- **Microsoft on CyberStrikeAI** (published today, read in full). One intrusion at an internet
+  provider is tied to a server running that framework: in through a public PHP application,
+  database passwords read from configuration files within about seven minutes, web shells on
+  three more servers within 13 minutes. Useful here:
+  - The framework does not scan by itself. It drives the long-established tools: port and
+    vulnerability scanners, WordPress scanners, and path guessers that work from word lists.
+  - The same operator later swapped the console for a renamed ARTEX build ("Hounded") on the
+    same server, so names change while the tooling underneath stays.
+  - Advice that fits a Worker: rate limits against repeated variations of one request, and
+    keep watching after a block because the agent tries the next route. The rest (patching,
+    secrets out of files, outbound limits) is for the site itself.
+  - It keeps trying other methods even after one works; a single decoy hit is therefore not
+    the end of a visit. Already how the Worker treats it.
+  [Microsoft](https://www.microsoft.com/en-us/security/blog/2026/12/21/beyond-artex-what-cyberstrikeai-teaches-defenders-about-agentic-offensive-frameworks/)
+- **Proofpoint's free network rules for ARTEX** (published today, read in full). Twelve rules:
+  five for user-agents the framework sends, five for headers and a cookie that its own
+  control servers send back, two for a domain. All five user-agent strings were already
+  counted by the Worker (checked against `TOOL_UA`; nothing to add). The header and cookie
+  marks appear on the attacker's server, not in requests to a victim, so they are no use
+  here. The domain was not added anywhere. Proofpoint says itself that such fixed marks are
+  weak because the tools behave differently on every run.
+  [Proofpoint](https://www.proofpoint.com/us/blog/threat-insight/security-brief-emerging-threats-artex-signatures-available-community)
+- **Hunt.io's hunting guide, through a short SC Media brief** (read in full; the guide itself
+  was noted on an earlier run). Names change fast; default ports, dashboards and working
+  folders on the attacker's side last longer. Nothing new for a site owner.
+  [SC Media](https://www.scworld.com/brief/tracking-ai-powered-offensive-frameworks-through-infrastructure-and-behavioral-clues)
+- **Dragos bait in AI prompts** (search snippets only, not opened). About two million prompts
+  carried fake cloud keys; keys stolen at AI providers were later tested by someone running
+  ARTEX, with two user-agents that start with the framework's name. Both are already counted.
+  It is the same idea as the Worker's planted keys, on a much larger scale: bait that comes
+  back names the thief whatever address it comes from.
+  [GBHackers](https://gbhackers.com/aws-credential-theft/)
+- Reddit, past week: only the thread read on the thirteenth run. X, 20 to 21 December, two
+  searches: nothing.
+- **Seen and not adopted:** a public repository of detection rules and address lists for these
+  frameworks came up again in search; not opened, nothing copied. No code, address, domain,
+  link or rule from any source was used.
+
+What changed because of it:
+
+- **Classic scanners that name themselves count as a strike** (source: Microsoft, the
+  frameworks run these tools). New pattern `SCANNER_UA` next to `TOOL_UA`: sqlmap, Nikto,
+  Nuclei, ffuf, gobuster, feroxbuster, wfuzz, masscan, WhatWeb, WPScan, zgrab, DirBuster and
+  Nmap scripts. One strike per request, so three requests flag at the default limit; never a
+  flag on its own. The list of tools comes from the article; the user-agent spellings are
+  these tools' well-known defaults, written from general knowledge, not copied from any page.
+  Choices made: no new setting; general clients (curl, Python, Go) and "httpx" are left out
+  because ordinary software uses them; an operator who changes the user-agent is not caught
+  by this and still meets the decoys and path signals.
+- README: one bullet added. `wrangler.toml` untouched. Nothing deployed.
+- Tests: 249 -> 286, all passing (suite run 3 times before the commit).

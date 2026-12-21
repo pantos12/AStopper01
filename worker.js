@@ -77,6 +77,14 @@ const TOOL_UA =
 // tries to read or include its task files through the target. No real site has it.
 const TOOL_PATH = /\/opt\/artex/i;
 
+// The frameworks do not scan by themselves: they run the long-established scanners and path
+// guessers, and several of those name themselves in the user-agent unless the operator changes
+// it. Same weight as a framework name: one strike per request, never a flag on its own.
+// Left out on purpose: general-purpose clients (curl, Python, Go) and "httpx", which is also
+// the name of an everyday Python library. Your own scans belong in ALLOW_IPS.
+const SCANNER_UA =
+  /\bsqlmap\/|\bnikto\/|\bnuclei\b|fuzz faster u fool|\b(gobuster|feroxbuster|wfuzz|masscan|whatweb|wpscan|zgrab)\/|\bwpscan v\d|\bdirbuster\b|nmap scripting engine/i;
+
 // The frameworks name what they create (accounts, files, resources, sub-agents) "artex" or
 // "artx", then a number, then a role: artex-i8831-verify, artx-8478-check, artx26554-capture.
 // These are defaults an operator can change, so again an extra signal only. In a user-agent it
@@ -714,7 +722,7 @@ async function countStrike(req, env, ctx, visitor, path, status) {
   const url = new URL(req.url);
   const target = decoded(url.pathname + url.search);
   const ua = decoded(req.headers.get('user-agent') || '');
-  const namedTool = TOOL_UA.test(ua) || TOOL_NAME.test(ua) || TOOL_PATH.test(target) ||
+  const namedTool = TOOL_UA.test(ua) || SCANNER_UA.test(ua) || TOOL_NAME.test(ua) || TOOL_PATH.test(target) ||
     (status >= 400 && status < 500 && TOOL_NAME.test(target));
   const metadata = METADATA_ADDR.test(target);
   const probe = (status === 404 || status === 403) && PROBE.test(path);

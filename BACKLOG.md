@@ -57,6 +57,9 @@ One or two items are taken per automatic run, top first unless research says oth
 - [x] Block answer can be a 404 instead of a 403 (`BLOCK_STATUS`, default still `"403"`); the
       delay for flagged visitors varies by a quarter either way instead of being the same every
       time (2026-12-21, thirteenth run; source: r/cybersecurity thread on not answering 403).
+- [x] Classic scanners that name themselves in the user-agent (sqlmap, Nikto, Nuclei, ffuf,
+      gobuster and others) count as a strike, like a framework name (2026-12-21, fourteenth
+      run; source: Microsoft on CyberStrikeAI).
 
 ## Open
 
@@ -206,6 +209,18 @@ One or two items are taken per automatic run, top first unless research says oth
 - [ ] Writes that report success without reaching the site, for flagged visitors only. Belongs
       to the "distract" mode decision above; risky if a real user is ever flagged, since their
       form would appear to save. (Source: Reddit, 2026-12-21.)
+- [ ] Scanner user-agent follow-ups. Decision for Djuro: whether his own uptime or security
+      scans use one of the listed tools (their addresses then belong in `ALLOW_IPS` before
+      block mode). Not done: tools that use a browser user-agent by default (dirsearch, ZAP)
+      or a random one (newer Nuclei) are only caught by the path signals. (Source: Microsoft,
+      2026-12-21.)
+- [ ] Repeated variations of one request (same path, parameter values changing quickly) as a
+      strike on any route, not only those in `SENSITIVE_PATHS`. Needs per-visitor counting in
+      memory and care with search forms and paging. (Source: Microsoft, 2026-12-21.)
+- [ ] New fork names without a known user-agent: "Hounded" (a renamed ARTEX) and NyxStrike (a
+      HexStrike derivative). Not added to the name list: no report says what they send, and
+      "hounded" is an ordinary word. Add only when a source gives the string. (Sources:
+      Microsoft; a rule repository's summary in search results, 2026-12-21.)
 
 ## Rejected
 

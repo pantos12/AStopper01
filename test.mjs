@@ -904,4 +904,53 @@ originOverride = null;
   } finally { globalThis.setTimeout = realTimeout; }
 }
 
+// Classic scanners that the frameworks run and that name themselves in the user-agent
+env = mk('block');
+const scannerUas = [
+  'sqlmap/1.8.4#stable (https://sqlmap.org)',
+  'Mozilla/5.00 (Nikto/2.5.0) (Evasions:None) (Test:Port Check)',
+  'Nuclei - Open-source project (github.com/projectdiscovery/nuclei)',
+  'Fuzz Faster U Fool v2.1.0',
+  'gobuster/3.6',
+  'feroxbuster/2.10.4',
+  'Wfuzz/3.1.0',
+  'masscan/1.3 (https://github.com/robertdavidgraham/masscan)',
+  'WhatWeb/0.5.5',
+  'WPScan v3.8.25 (https://wpscan.com/wordpress-security-scanner)',
+  'Mozilla/5.0 zgrab/0.x',
+  'DirBuster-1.0-RC1 (http://www.owasp.org/index.php/Category:OWASP_DirBuster_Project)',
+  'Mozilla/5.0 (compatible; Nmap Scripting Engine; https://nmap.org/book/nse.html)',
+];
+let sn = 0;
+for (const ua of scannerUas) {
+  const ip = '41.0.0.' + (++sn);
+  for (let i = 0; i < 2; i++) await call(env, '/pricing', ip, { headers: { 'user-agent': ua } });
+  ok('two requests from ' + ua.split(/[ \/(]/)[0] + ' do not flag yet', !env.store.has('block:' + ip));
+  await call(env, '/pricing', ip, { headers: { 'user-agent': ua } });
+  ok('a third request from that scanner flags the visitor', (await call(env, '/', ip)).status === 403);
+}
+ok('the reason names a self-named tool for a scanner too', JSON.parse(env.store.get('block:41.0.0.1')).reason.includes('self-named attack tool'));
+const everydayUas = [
+  'python-httpx/0.27.0',
+  'curl/8.5.0',
+  'python-requests/2.32.3',
+  'Go-http-client/2.0',
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+  'UptimeRobot/2.0; http://www.uptimerobot.com/',
+  'Mozilla/5.0 (compatible; MSIE 9.0; Windows Phone OS 7.5; Trident/5.0; IEMobile/9.0; NOKIA; Lumia 800)',
+];
+sn = 0;
+for (const ua of everydayUas) {
+  const ip = '42.0.0.' + (++sn);
+  for (let i = 0; i < 6; i++) await call(env, '/pricing', ip, { headers: { 'user-agent': ua } });
+  ok('everyday client is never counted: ' + ua.slice(0, 24), (await call(env, '/', ip)).status === 200 && !env.store.has('strikes:' + ip));
+}
+env = mk('shadow');
+for (let i = 0; i < 3; i++) await call(env, '/pricing', '43.0.0.1', { headers: { 'user-agent': 'sqlmap/1.8.4#stable (https://sqlmap.org)' } });
+ok('shadow mode records a scanner but does not block it', (await call(env, '/pricing', '43.0.0.1')).status === 200 && env.store.has('block:43.0.0.1'));
+env = mk('block');
+for (let i = 0; i < 4; i++) await call(env, '/pricing', '9.9.9.9', { headers: { 'user-agent': 'gobuster/3.6' } });
+ok('an allowlisted address may run a scanner', (await call(env, '/', '9.9.9.9')).status === 200 && !env.store.has('block:9.9.9.9'));
+
 process.exit(fail ? 1 : 0);
