@@ -702,4 +702,88 @@ originOverride = null;
   ok('default test site also gets filler values', !!host(before) && !!dbUser(before));
 }
 
+// Path-guessing bursts
+{
+  const many = async (e, ip, from, to, prefix = '/page-') => {
+    for (let i = from; i < to; i++) await call(e, prefix + i, ip);
+  };
+  let e = mk('block');
+  await many(e, '40.1.1.1', 0, 49);
+  ok('49 different missing pages in a minute do not flag', !e.store.has('block:40.1.1.1'));
+  ok('counting a burst costs no KV write', e.puts === 0);
+
+  e = mk('block');
+  await many(e, '40.1.2.1', 0, 50);
+  ok('50 different missing pages in a minute flag the visitor', (await call(e, '/pricing', '40.1.2.1')).status === 403);
+  ok('the flag says path guessing, with the numbers',
+    /^path guessing: 50 different paths in under a minute, 50 refused or missing$/.test(JSON.parse(e.store.get('block:40.1.2.1')).reason));
+  ok('another visitor is not affected by the burst', (await call(e, '/pricing', '40.1.2.2')).status === 200);
+
+  e = mk('block');
+  for (let i = 0; i < 80; i++) await call(e, '/same-missing-page', '40.1.3.1');
+  ok('the same missing page asked for 80 times is not a burst', (await call(e, '/', '40.1.3.1')).status === 200);
+
+  e = mk('block');
+  originOverride = p => p.startsWith('/shop/') ? new Response('ok') : null;
+  await many(e, '40.1.4.1', 0, 60, '/shop/item-');
+  ok('60 different pages that exist do not flag', (await call(e, '/', '40.1.4.1')).status === 200);
+  await many(e, '40.1.4.2', 0, 11, '/shop/item-');
+  await many(e, '40.1.4.2', 0, 39);
+  ok('39 misses in 50 paths stay under four in five', !e.store.has('block:40.1.4.2'));
+  await many(e, '40.1.4.2', 100, 149);
+  ok('a burst that was let go starts a fresh count', !e.store.has('block:40.1.4.2'));
+  await many(e, '40.1.4.2', 149, 150);
+  ok('and the next full burst of misses flags', e.store.has('block:40.1.4.2'));
+  await many(e, '40.1.4.3', 0, 10, '/shop/item-');
+  await many(e, '40.1.4.3', 0, 40);
+  ok('40 misses in 50 paths are four in five and flag', (await call(e, '/', '40.1.4.3')).status === 403);
+  originOverride = p => p.startsWith('/busy/') ? new Response('slow down', { status: 429 }) : null;
+  await many(e, '40.1.4.4', 0, 60, '/busy/');
+  ok('rate-limit answers are not counted as misses', (await call(e, '/', '40.1.4.4')).status === 200);
+  originOverride = p => p.startsWith('/members/') ? new Response('no', { status: 401 }) : null;
+  await many(e, '40.1.4.5', 0, 50, '/members/');
+  ok('refusals count like missing pages', (await call(e, '/', '40.1.4.5')).status === 403);
+  originOverride = null;
+
+  e = mk('block');
+  const base = Date.now();
+  Date.now = () => base;
+  await many(e, '40.1.5.1', 0, 30);
+  Date.now = () => base + 61000;
+  await many(e, '40.1.5.1', 30, 60);
+  ok('60 missing pages spread over more than a minute do not flag', (await call(e, '/', '40.1.5.1')).status === 200);
+  Date.now = realNow;
+
+  e = mk('block'); e.BURST_PATHS = '0';
+  await many(e, '40.1.6.1', 0, 120);
+  ok('BURST_PATHS = "0" switches the check off', (await call(e, '/', '40.1.6.1')).status === 200);
+  e = mk('block'); e.BURST_PATHS = '3';
+  await many(e, '40.1.6.2', 0, 9);
+  ok('a BURST_PATHS value under 10 is ignored rather than flagging people', (await call(e, '/', '40.1.6.2')).status === 200);
+  e = mk('block'); e.BURST_PATHS = '20';
+  await many(e, '40.1.6.3', 0, 20);
+  ok('BURST_PATHS sets the size of the burst', (await call(e, '/', '40.1.6.3')).status === 403);
+
+  e = mk('block');
+  await many(e, '9.9.9.9', 0, 120);
+  ok('an allowlisted address is never flagged for a burst', (await call(e, '/pricing', '9.9.9.9')).status === 200 && !e.store.has('block:9.9.9.9'));
+
+  e = mk('shadow');
+  await many(e, '40.1.7.1', 0, 50);
+  ok('shadow mode records a burst but does not block',
+    (await call(e, '/pricing', '40.1.7.1')).status === 200 && e.store.has('block:40.1.7.1'));
+
+  e = mk('block');
+  await many(e, '2001:db8:40:1:aaaa::1', 0, 25);
+  await many(e, '2001:db8:40:1:bbbb::2', 25, 50);
+  ok('a burst split over addresses in one IPv6 /64 is counted together', (await call(e, '/', '2001:db8:40:1:cccc::3')).status === 403);
+
+  e = mk('shadow'); e.DAILY_SUMMARY = 'on';
+  await many(e, '40.1.8.1', 0, 50);
+  logged.length = 0;
+  await worker.scheduled({ scheduledTime: Date.now() + 86400000 }, e, ctx);
+  const sum = logged.find(l => l.event === 'summary');
+  ok('the daily summary counts a burst under its own kind', !!sum && JSON.stringify(sum).includes('path guessing'));
+}
+
 process.exit(fail ? 1 : 0);

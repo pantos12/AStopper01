@@ -41,6 +41,12 @@ One or two items are taken per automatic run, top first unless research says oth
 - [x] Randomised bait values, part one: database address, Git host, Git user, database user and
       repository name in the decoys are worked out from the secret, so installs no longer share
       them (2026-12-19, tenth run; source: reports of a fork with honeypot-matching rules).
+- [x] Path-guessing bursts: 50 different paths in a minute with four in five refused or missing
+      flag a visitor at once; counted in memory, `BURST_PATHS` to change or switch off
+      (2026-12-21, eleventh run; sources: NCSC, Microsoft's rule via Armorer Labs).
+- [x] README note: take API documents, source maps and runtime configuration off the live site
+      where users do not need them (2026-12-21, eleventh run; sources: Palo Alto Networks,
+      Armorer Labs).
 
 ## Open
 
@@ -75,9 +81,6 @@ One or two items are taken per automatic run, top first unless research says oth
       setting to avoid false positives.
 - [ ] Keep any future delay or "fake win" decoy static (no model calls, no per-request cost).
       (Source: AgentsPulse summary of Tracebit studies.)
-- [ ] Burst-and-error signal: many different paths with a high share of 4xx answers from one
-      visitor in a minute as a strike. (Source: NCSC.) Needs in-memory counting to stay inside the
-      write budget.
 - [ ] Bait password follow-ups: the default bait user name is the same on every install (owner can
       set `BAIT_USER`; could be derived from the secret instead); the 8-check cap means a body
       padded with look-alike strings can hide a bait password; bodies of 8 KB or more are not read.
@@ -142,18 +145,23 @@ One or two items are taken per automatic run, top first unless research says oth
       people correcting a form; one vendor run showed an agent needing only a handful of
       requests). Not done: comparing request bodies by content instead of by size; a shared
       count between Worker instances. (Source: Aviatrix, 2026-12-19.)
-- [ ] Hints agents plan from: a README note advising owners to take API documents, source maps
-      and similar machine-readable maps off the public site where they can, alongside the decoy
-      OpenAPI idea above. (Sources: Palo Alto Networks conclusion, Daylight outline.)
-- [ ] Path-guessing volume signal with published numbers: 50 different paths with four in five
-      answered 404, 401 or 403 from one client in a minute. Same item as "Burst-and-error
-      signal" above. (Source: ThreatDefence repository listing citing Microsoft, 2026-12-19;
-      listing only.)
 - [ ] Strings still shared by every install, now that a fork ships honeypot-matching rules: the
       `dg_live_` key prefix, the default bait user `svc_deploy`, the three default honey paths,
       the wording of the decoy sign-in page and its comments, and the fixed decoy path list.
       Decision for Djuro: drop `dg_live_` for checksum-only keys (the single most recognisable
       string left). (Source: X post on the "ARTEX Ultra" rules, snippet only, 2026-12-19.)
+- [ ] Path-guessing follow-ups. Decisions for Djuro: keep the default at 50 paths (the other
+      published rule is 100 paths and 50 errors, which flags later but is safer for sites with
+      many dead links), and whether search crawlers he relies on need an `ALLOW_IPS` entry.
+      Not done: a count shared between Worker instances; skipping static files (a page with
+      dozens of broken images would count).
+- [ ] Rhythm signal: a short run of requests about a second apart, then a pause of about half
+      a minute, repeated. Weak on its own and needs per-request timing in memory; a possible
+      half strike next to other signals. (Source: Unit 42 as summarised by Armorer Labs,
+      2026-12-21; second-hand.)
+- [ ] Read-back signal: a successful write to a route in `SENSITIVE_PATHS` followed at once by
+      a read of the same path, several times over. Second-hand and common in real apps too, so
+      only alongside other strikes. (Source: Armorer Labs summary, 2026-12-21.)
 
 ## Rejected
 

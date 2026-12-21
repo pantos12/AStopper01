@@ -27,5 +27,6 @@ HONEY_HINTS = "robots"        # "robots" lists honey paths in robots.txt; "all" 
 HONEY_PATHS = "/internal/admin,/backup.sql,/api/v1/admin/keys"  # decoy paths to advertise; use ones that fit your site and that nothing real uses
 IDENTITY = "on"               # "on" links strikes across addresses by network and client fingerprint; "off" uses the address alone
 SENSITIVE_PATHS = ""          # your own sensitive routes, e.g. "/api/users,/api/export,/admin/api/*"; a refusal or a changed retry after an error there is a strike. Not for sign-in pages
+BURST_PATHS = "50"            # different paths one visitor may ask for in a minute; at that number, if four in five were refused or missing, the visitor is flagged. "0" switches it off; values under 10 are ignored
 
 # Secret, set once with hidden input:  npx wrangler secret put HONEY_SECRET

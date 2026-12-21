@@ -478,6 +478,7 @@ function flagKind(reason) {
   if (reason.startsWith('used ')) return 'bait used';
   if (reason.startsWith('opened decoy')) return 'decoy opened';
   if (/same network|several addresses/.test(reason)) return 'linked to an earlier client';
+  if (reason.startsWith('path guessing')) return 'path guessing';
   return 'strikes';
 }
 
@@ -551,6 +552,45 @@ function logError(where, err) {
   });
 }
 
+// ---- Path-guessing bursts ----------------------------------------------------------------------
+// An agent that maps a site asks for dozens of different paths within seconds, and most of them
+// do not exist. A person cannot. BURST_PATHS (default 50, "0" switches it off) is the number of
+// different paths one visitor may ask for within one minute before the answers are looked at;
+// if at least four in five of them were refused or missing (401, 403, 404), the visitor is
+// flagged. The numbers follow published starting rules, at the stricter end.
+// Counted in this Worker instance's memory only: no KV read or write, not shared between
+// instances, lost on restart. Paths are kept as small numbers, never as text.
+const bursts = new Map(); // visitor -> { start, seen: Set of path hashes, missed }
+const BURST_VISITORS = 2000;
+
+function pathHash(path) {
+  let h = 2166136261;
+  for (let i = 0; i < path.length; i++) h = Math.imul(h ^ path.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
+
+// Returns { paths, missed } when this request completes a burst, otherwise null.
+function guessingBurst(env, visitor, path, status) {
+  const size = parseInt(env.BURST_PATHS || '50', 10);
+  if (!(size >= 10)) return null; // off, or too low to be safe
+  const now = Date.now();
+  let b = bursts.get(visitor);
+  if (!b || now - b.start >= 60000) {
+    b = { start: now, seen: new Set(), missed: 0 };
+    bursts.delete(visitor); // re-insert so the oldest entry is always first
+    bursts.set(visitor, b);
+    if (bursts.size > BURST_VISITORS) bursts.delete(bursts.keys().next().value);
+  }
+  const h = pathHash(path);
+  if (b.seen.has(h)) return null;
+  b.seen.add(h);
+  if (status === 401 || status === 403 || status === 404) b.missed++;
+  if (b.seen.size < size) return null;
+  const found = { paths: b.seen.size, missed: b.missed };
+  bursts.delete(visitor); // start afresh either way, so memory per visitor stays small
+  return found.missed * 5 >= found.paths * 4 ? found : null;
+}
+
 // Decides what to do before the origin is contacted. Returns a Response to answer directly,
 // or PASS / PASS_AND_COUNT. May throw (KV outage, missing secret); the caller then fails open.
 async function guard(req, env, ctx, visitor, ip, path) {
@@ -611,6 +651,7 @@ async function guard(req, env, ctx, visitor, ip, path) {
 
 // 4. Count scanner-style misses, self-named attack tools, localhost claims on refused requests,
 //    URLs that point at a cloud metadata service, and trouble on the owner's sensitive routes.
+//    A burst of guessed paths flags at once, without strikes.
 async function countStrike(req, env, ctx, visitor, path, status) {
   const url = new URL(req.url);
   const target = decoded(url.pathname + url.search);
@@ -623,6 +664,13 @@ async function countStrike(req, env, ctx, visitor, path, status) {
   const sensitive = isSensitive(env, path);
   const refused = sensitive && (status === 401 || status === 403);
   const retried = sensitive && changedRetry(req, visitor, path, status);
+  const burst = guessingBurst(env, visitor, path, status);
+  if (burst) {
+    await flag(env, ctx, req, visitor,
+      `path guessing: ${burst.paths} different paths in under a minute, ${burst.missed} refused or missing`,
+      'MEDIUM', parseInt(env.BLOCK_SECONDS || '3600', 10));
+    return;
+  }
   if (!namedTool && !probe && !spoof && !metadata && !refused && !retried) return;
   const k = 'strikes:' + visitor;
   const n = parseInt((await load(env, k)) || '0', 10) + 1;

@@ -511,3 +511,69 @@ What changed because of it:
     everywhere (both already listed as decisions for Djuro). `wrangler.toml` is untouched.
     Nothing was deployed.
 - Tests: 184 -> 194, all passing (suite run 10 times before the commit).
+
+## 2026-12-21 (eleventh run, 05:55 UTC)
+
+What was new since the tenth entry (33 hours earlier; 9 lookups, one article read in full). No
+`intel/inbox.md` exists.
+
+- **Armorer Labs, a seven-step defender guide.** A vendor summary of FBI, Microsoft, Talos,
+  Google and Unit 42 advice; it adds no findings of its own, and every number in it is
+  second-hand. Useful here:
+  - Microsoft's starting rule for machine-speed guessing: one client, 100 or more different
+    paths and 50 or more errors in a minute. This is the second source for the path-guessing
+    numbers (the first was a repository listing on 2026-12-19).
+  - A rhythm Unit 42 is said to have seen: a short run of requests about a second apart, then a
+    pause of roughly half a minute while the agent waits for its model. And after almost every
+    successful write, the agent reads the same path back.
+  - Agents download API documents, source maps and runtime configuration to find routes; routes
+    from a downloaded API document were tried almost at once. Advice: do not serve these from the
+    live site, and keep error answers identical and plain.
+  - Decoys: a November study is quoted in which a decoy copy of an app took real compromises
+    from 20 of 40 tasks to none; one lab, one benchmark. Cautions repeated: default honeypot
+    software is easy to spot, and nothing should run on the attacker's side.
+  - The default user-agents it lists are already matched by the Worker.
+  [Armorer Labs](https://armorerlabs.com/blog/how-to-protect-against-artex)
+- **r/cybersecurity thread on answering agents with decoys instead of 403.** A vendor's own lab
+  post with comments; the page could not be opened, so this is the search snippet only. The
+  poster says decoys of what agents come for (`.env` files, keys, admin pages) make the bait
+  itself the alert; commenters suggest decoys for stacks the site does not run and an allowlist
+  for one's own scanners, and one notes that hits on decoys are easy to write alerts for. It
+  matches two items already in the backlog (decoy set per stack; a "distract" mode).
+  [Reddit](https://www.reddit.com/r/cybersecurity/comments/1yoqr78/we_stopped_returning_403s_to_ai_agents_attacking/) (snippet only)
+- **NCSC CTO weekly list, week ending 20 December.** Lists the "ARTEX Ultra" fork again (already
+  logged) and a new passive honeypot for AI, MCP and model endpoints built for the T-Pot
+  platform. Snippet only; a sign that defenders are putting decoys on AI-service paths, which
+  is the open "AI-service probes" idea.
+  [CTO at NCSC](https://ctoatncsc.substack.com/p/cto-at-ncsc-summary-week-ending-december-f88) (snippet only)
+- X: one search for 20 to 21 December returned nothing; a second returned two posts, one a
+  vendor's list of its own articles and one a passing remark in Spanish. Nothing usable.
+  [post](https://x.com/Konnor_Andersen/status/2134723257823895928)
+- **Seen and not adopted:** hack-back decoys again (already rejected). No code, address or link
+  from any source was used.
+
+What changed because of it:
+
+- **Path-guessing bursts** (from "New ideas": burst-and-error signal; sources NCSC, the
+  2026-12-19 listing, and now Microsoft's rule via Armorer). A visitor who asks for 50
+  different paths within a minute and gets 401, 403 or 404 for at least four in five of them is
+  flagged at once, with no decoy hit and no scanner-style path needed. Choices made:
+  - Numbers: 50 paths and four in five, the stricter of the two published rules (the other is
+    100 paths and 50 errors). New var `BURST_PATHS`, default 50; `"0"` switches it off, and a
+    value under 10 is ignored so a typing slip cannot flag ordinary visitors.
+  - It is a flag, not a strike: three such bursts would be 150 requests, far too late.
+  - Only 401, 403 and 404 count as misses; rate-limit answers (429) and server errors do not, so
+    a struggling site does not get its own visitors flagged. The same path asked for again is
+    counted once. The query string is not part of the path.
+  - Cost: no KV read or write until the flag. Counted in memory per Worker instance, at most
+    2,000 visitors, each path kept as a number. So a burst that Cloudflare spreads over several
+    instances, or one slower than 50 paths a minute, is missed.
+  - Risk: a link checker or a crawler working through many removed pages looks the same.
+    `ALLOW_IPS` is the way out; the README says so.
+  - The daily summary counts these flags under their own kind, "path guessing".
+  - `wrangler.toml` gained the `BURST_PATHS` line. Route, KV id and secrets are untouched.
+    Nothing was deployed.
+- **README note** (from "New ideas": hints agents plan from): owners are advised to take API
+  documents, source maps, runtime configuration and detailed error pages off the live site
+  where users do not need them.
+- Tests: 194 -> 215, all passing (suite run 10 times before the commit).

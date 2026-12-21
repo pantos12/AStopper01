@@ -14,6 +14,7 @@ A free, self-hosted tripwire for AI hacking agents (ARTEX, Cairn, HexStrike and 
 - Counts a refused request that claims to come from localhost (a common trick to get past a 403) as a strike, like a scanner-style miss.
 - Advertises decoy paths where only machines look. By default it adds `Disallow` lines for the paths in `HONEY_PATHS` to your `robots.txt` (or serves a small one if your site has none). Well-behaved crawlers stay away; an agent that follows them is flagged at once. Set `HONEY_HINTS = "all"` to also add one link people cannot see to every HTML page, or `"off"` to leave your site's answers untouched.
 - Counts a URL that points at a cloud metadata service (plain or disguised address) as a strike: it is an attempt to make your site fetch its own cloud credentials.
+- Flags path guessing at machine speed: a visitor who asks for 50 different paths within a minute (`BURST_PATHS`) and gets a refusal or a 404 for at least four in five of them. No person browses like that, and it needs no decoy hit and no scanner-style path. Counted in memory, so it costs no KV write. `BURST_PATHS = "0"` switches it off.
 - Slows flagged visitors down and sends an alert to a Slack or Teams webhook.
 - Logs every event as one JSON line that starts with `app`, `event` (`flag`, `summary`, `budget` or `error`) and `time`, so a log tool needs one filter.
 - Sends a daily summary shortly after midnight UTC to the log and the alert webhook: how many visitors were flagged the day before, by severity and kind, with the top networks and countries. No visitor address is in it. It costs one more KV write per flag; `DAILY_SUMMARY = "off"` stops it. The time is the `crons` line in `wrangler.toml`.
@@ -34,6 +35,7 @@ A free, self-hosted tripwire for AI hacking agents (ARTEX, Cairn, HexStrike and 
 - Count every flag in the daily summary on a very busy day: the summary's marker is the first write dropped when the write budget runs low, and at most 5,000 visitors are counted.
 - Block instantly worldwide: Workers KV can take up to about a minute to sync.
 - Follow an attacker who changes network, user-agent or client between requests (for example through home-connection proxies or a scripted browser): the fingerprint then changes too. Planted keys and passwords still follow them.
+- Count a path-guessing burst that Cloudflare spreads over several Worker instances, or one that stays slower than `BURST_PATHS` paths a minute: that count is per instance and in memory. A link checker or a crawler that asks for many pages that no longer exist looks the same; put yours in `ALLOW_IPS`.
 - Share flags between Worker instances while over the write budget: memory is per instance and is lost on restart, and the write counters are per instance too, so the cap is approximate.
 
 ## Deploy
@@ -46,6 +48,8 @@ npx wrangler secret put HONEY_SECRET       # any long random string, hidden inpu
 # set your domain under routes in wrangler.toml
 npx wrangler deploy
 ```
+
+Agents plan from what a site hands them: API documents (OpenAPI, Swagger), source maps, runtime configuration files and detailed error pages. Where your users do not need these, do not serve them from the live site. The Worker cannot do this for you.
 
 Run in `shadow` for a week, review the logs, then set `MODE = "block"`.
 
