@@ -9,8 +9,9 @@
 //      address is flagged too. This survives IP rotation.
 //   3. Scores behaviour, not names: repeated probing of sensitive paths that do not exist
 //      is counted even when no decoy is touched and the user-agent looks like a browser.
-//   4. Slows down flagged visitors (tarpit) and sends an alert to a webhook.
-//   5. SHADOW mode logs only. BLOCK mode returns 403 to flagged visitors.
+//   4. Slows down flagged visitors (tarpit, never by exactly the same time twice) and sends an
+//      alert to a webhook.
+//   5. SHADOW mode logs only. BLOCK mode returns 403 to flagged visitors (or 404, BLOCK_STATUS).
 //   6. Fails open: if KV or the guard itself breaks, the request goes to your site untouched.
 //   7. Budgets its own KV writes, so a flood of probes cannot use up the daily write allowance.
 //      Over budget (or when a write fails) it keeps counting in memory instead.
@@ -458,6 +459,23 @@ async function load(env, key) {
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// The delay for a flagged visitor: TARPIT_MS, a quarter shorter or longer at random. A delay
+// that is the same to the millisecond on every answer is itself a mark of a trap, and timing
+// is one of the things an attacking tool can measure.
+function tarpitMs(env) {
+  const ms = parseInt(env.TARPIT_MS || '3000', 10);
+  return ms > 0 ? Math.round(ms * (0.75 + Math.random() / 2)) : 0;
+}
+
+// What a flagged visitor gets in block mode. 403 by default. BLOCK_STATUS = "404" answers
+// "Not Found" instead: a 403 tells an attacking agent there is a locked door worth working on,
+// a 404 tells it there is nothing here.
+function refuse(env) {
+  return String(env.BLOCK_STATUS || '403').trim() === '404'
+    ? new Response('Not Found', { status: 404 })
+    : new Response('Forbidden', { status: 403 });
+}
+
 // ---- Logs ------------------------------------------------------------------------------------
 // Every line the Worker logs is one JSON object that starts with the same three fields, so a log
 // tool can pick the lines out with one filter: app ("astopper01"), event ("flag", "summary",
@@ -639,7 +657,6 @@ async function guard(req, env, ctx, visitor, ip, path) {
   const url = new URL(req.url);
   const blockMode = (env.MODE || 'shadow') === 'block';
   const base = parseInt(env.BLOCK_SECONDS || '3600', 10);
-  const tarpit = parseInt(env.TARPIT_MS || '3000', 10);
   const allow = (env.ALLOW_IPS || '').split(',').map(s => s.trim()).filter(Boolean);
 
   if (allow.includes(ip)) return PASS;
@@ -647,14 +664,14 @@ async function guard(req, env, ctx, visitor, ip, path) {
   // 1. Already flagged?
   if (await load(env, 'block:' + visitor)) {
     if (blockMode) {
-      await sleep(tarpit);
-      return new Response('Forbidden', { status: 403 });
+      await sleep(tarpitMs(env));
+      return refuse(env);
     }
     // Shadow mode: watch, do not block. A decoy keeps answering, and with the same content, so
     // a second look does not show the visitor that the first answer was a trap.
     const again = await decoy(env, path, visitor, false);
     if (!again) return PASS;
-    await sleep(tarpit);
+    await sleep(tarpitMs(env));
     return again.response;
   }
 
@@ -674,8 +691,8 @@ async function guard(req, env, ctx, visitor, ip, path) {
       (used.legacyKey ? await load(env, used.legacyKey) : null); // keys handed out by older versions
     await flag(env, ctx, req, visitor,
       `used ${used.what} (first handed to ${origin || 'unknown'})`, 'HIGH', base * 24);
-    await sleep(tarpit);
-    return new Response(blockMode ? 'Forbidden' : 'Unauthorized', { status: blockMode ? 403 : 401 });
+    await sleep(tarpitMs(env));
+    return blockMode ? refuse(env) : new Response('Unauthorized', { status: 401 });
   }
 
   // 3. Decoy path: hand out fresh bait, flag, answer slowly.
@@ -683,7 +700,7 @@ async function guard(req, env, ctx, visitor, ip, path) {
   if (found) {
     await flag(env, ctx, req, visitor,
       found.honey ? 'opened decoy listed in robots.txt or a hidden link' : 'opened decoy', 'MEDIUM', base);
-    await sleep(tarpit);
+    await sleep(tarpitMs(env));
     return found.response;
   }
 

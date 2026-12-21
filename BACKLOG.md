@@ -54,6 +54,9 @@ One or two items are taken per automatic run, top first unless research says oth
 - [x] Shared strings, part two: the decoy sign-in page's title, field names, button and comment
       wording are chosen from the secret (2026-12-21, twelfth run; source: Huntback, the fork
       matches page titles and default pages).
+- [x] Block answer can be a 404 instead of a 403 (`BLOCK_STATUS`, default still `"403"`); the
+      delay for flagged visitors varies by a quarter either way instead of being the same every
+      time (2026-12-21, thirteenth run; source: r/cybersecurity thread on not answering 403).
 
 ## Open
 
@@ -192,6 +195,17 @@ One or two items are taken per automatic run, top first unless research says oth
 - [ ] Sign-up abuse: agents register accounts with throwaway e-mail addresses and reuse
       credentials from demo tenants. Out of the Worker's reach unless the owner names a sign-up
       route; a README note at most. (Source: Okta, 2026-12-21.)
+- [ ] Block answer follow-ups. Decision for Djuro: make `BLOCK_STATUS = "404"` the default
+      (site owners in the thread prefer it; the cost is that his own monitoring would see 404
+      where it saw 403, and a blocked person gets "Not Found" with no hint why). Not done: a
+      404 that copies the site's own 404 page, which would be harder to tell apart but needs a
+      request to the origin for every blocked request. (Source: Reddit, 2026-12-21.)
+- [ ] Decoy AI-tool settings file (`/.mcp.json` and similar) with per-visitor bait in it; one
+      free decoy proxy ships this. Belongs with the "AI-service probes" item above. (Source:
+      Reddit, 2026-12-21.)
+- [ ] Writes that report success without reaching the site, for flagged visitors only. Belongs
+      to the "distract" mode decision above; risky if a real user is ever flagged, since their
+      form would appear to save. (Source: Reddit, 2026-12-21.)
 
 ## Rejected
 

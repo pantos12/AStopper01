@@ -857,4 +857,51 @@ originOverride = null;
   ok('sign-in decoy on a honey path uses the same wording', strip(await page('site-a-secret', '41.2.3.1', '/internal/admin')) === strip(a1));
 }
 
+// Block answer and delay (thirteenth run)
+{
+  const e403 = mk('block');
+  await call(e403, '/.env', '51.1.1.1');
+  let b = await call(e403, '/pricing', '51.1.1.1');
+  ok('block mode answers 403 Forbidden when BLOCK_STATUS is not set', b.status === 403 && await b.text() === 'Forbidden');
+
+  const e404 = mk('block'); e404.BLOCK_STATUS = '404';
+  const first = await call(e404, '/.env', '51.1.2.1');
+  const key = /dg_live_[a-f0-9]{32}/.exec(await first.text())[0];
+  b = await call(e404, '/pricing', '51.1.2.1');
+  ok('BLOCK_STATUS 404: a flagged visitor gets 404 Not Found on a real page', b.status === 404 && await b.text() === 'Not Found');
+  ok('BLOCK_STATUS 404: a flagged visitor gets 404 on the decoy too', (await call(e404, '/.env', '51.1.2.1')).status === 404);
+  b = await call(e404, '/pricing', '51.1.2.2', { headers: { 'x-api-key': key } });
+  ok('BLOCK_STATUS 404: planted key from a new address gets 404 and is flagged', b.status === 404 && e404.store.has('block:51.1.2.2'));
+  ok('BLOCK_STATUS 404: other visitors still reach the site', (await call(e404, '/pricing', '51.1.2.3')).status === 200);
+
+  const odd = mk('block'); odd.BLOCK_STATUS = '200';
+  await call(odd, '/.env', '51.1.3.1');
+  ok('an unknown BLOCK_STATUS falls back to 403', (await call(odd, '/pricing', '51.1.3.1')).status === 403);
+
+  const sh = mk('shadow'); sh.BLOCK_STATUS = '404';
+  await call(sh, '/.env', '51.1.4.1');
+  ok('BLOCK_STATUS changes nothing in shadow mode', (await call(sh, '/pricing', '51.1.4.1')).status === 200 && (await call(sh, '/.env', '51.1.4.1')).status === 200);
+  b = await call(sh, '/pricing', '51.1.4.2', { headers: { 'x-api-key': /dg_live_[a-f0-9]{32}/.exec(await (await call(sh, '/.env', '51.1.4.3')).text())[0] } });
+  ok('shadow mode still answers 401 to a planted key', b.status === 401);
+
+  // Delays: record what the Worker asks setTimeout for instead of waiting.
+  const realTimeout = globalThis.setTimeout;
+  const waits = [];
+  globalThis.setTimeout = (fn, ms) => { waits.push(ms); return realTimeout(fn, 0); };
+  try {
+    const slow = mk('block'); slow.TARPIT_MS = '2000';
+    await call(slow, '/pricing', '51.2.1.1');
+    ok('an ordinary visitor is never delayed', waits.length === 0);
+    await call(slow, '/.env', '51.2.1.2');
+    for (let i = 0; i < 40; i++) await call(slow, '/pricing', '51.2.1.2');
+    ok('every answer to a flagged visitor is delayed', waits.length === 41);
+    ok('the delay stays within a quarter of TARPIT_MS', waits.every(ms => Number.isInteger(ms) && ms >= 1500 && ms <= 2500));
+    ok('the delay is not the same every time', new Set(waits).size > 10);
+    waits.length = 0;
+    const none = mk('block');
+    await call(none, '/.env', '51.2.2.1'); await call(none, '/pricing', '51.2.2.1');
+    ok('TARPIT_MS 0 means no delay at all', waits.every(ms => ms === 0));
+  } finally { globalThis.setTimeout = realTimeout; }
+}
+
 process.exit(fail ? 1 : 0);

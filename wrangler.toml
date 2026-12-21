@@ -13,10 +13,10 @@ kv_namespaces = [{ binding = "GUARD", id = "PASTE_KV_NAMESPACE_ID" }]
 crons = ["10 0 * * *"]
 
 [vars]
-MODE = "shadow"          # "shadow" logs only, "block" returns 403 to flagged visitors
+MODE = "shadow"          # "shadow" logs only, "block" refuses flagged visitors (see BLOCK_STATUS)
 BLOCK_SECONDS = "3600"   # block length after a decoy hit; planted-key use blocks 24x longer
 STRIKE_LIMIT = "3"       # scanner-style 404s within 10 minutes before flagging
-TARPIT_MS = "3000"       # delay added to every answer a flagged visitor gets
+TARPIT_MS = "3000"       # delay added to every answer a flagged visitor gets, a quarter shorter or longer at random
 ALLOW_IPS = ""           # comma-separated IPs of your own scanners and monitors
 ALERT_WEBHOOK = ""       # Slack or Teams incoming-webhook URL (optional)
 DAILY_SUMMARY = "on"     # "off" stops the daily summary and the one extra KV write per flag it needs
@@ -27,6 +27,7 @@ HONEY_HINTS = "robots"        # "robots" lists honey paths in robots.txt; "all" 
 HONEY_PATHS = "/internal/admin,/backup.sql,/api/v1/admin/keys"  # decoy paths to advertise; use ones that fit your site and that nothing real uses
 IDENTITY = "on"               # "on" links strikes across addresses by network and client fingerprint; "off" uses the address alone
 SENSITIVE_PATHS = ""          # your own sensitive routes, e.g. "/api/users,/api/export,/admin/api/*"; a refusal or a changed retry after an error there is a strike. Not for sign-in pages
+BLOCK_STATUS = "403"          # what block mode answers: "403" Forbidden, or "404" Not Found so a refused agent sees nothing worth working on
 BURST_PATHS = "50"            # different paths one visitor may ask for in a minute; at that number, if four in five were refused or missing, the visitor is flagged. "0" switches it off; values under 10 are ignored
 
 # Secret, set once with hidden input:  npx wrangler secret put HONEY_SECRET

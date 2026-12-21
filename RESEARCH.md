@@ -648,3 +648,53 @@ What changed because of it:
 - README: two bullets updated. `wrangler.toml` untouched; no new setting. Nothing deployed.
 - Tests: 215 -> 236, all passing (suite run 9 times before the commit).
 
+## 2026-12-21 (thirteenth run, 15:55 UTC)
+
+What was new since the twelfth entry (five hours earlier; 9 lookups, two pages read in full).
+No `intel/inbox.md` exists.
+
+- **Reddit thread on answering agents with something other than a 403** (r/cybersecurity; noted
+  as a snippet on the eleventh run, read in full with its comments this time). A vendor's
+  staff describe a lab test of their free decoy proxy: an open-source pentest agent found 22
+  working exploits on a deliberately weak app without decoys and none with them; a second
+  model went from 3 to 0. One run each, by their own account. Useful here:
+  - Agents read a 403 as a locked door and keep working on it. Several site owners in the
+    thread now answer 404 to everything they block; the authors agree a 404 makes the agent
+    write the path off.
+  - Timing is a tell: one commenter points out that reply timing is used to work out what sits
+    in front of a site. The authors say they add random variation to decoy delays for that
+    reason.
+  - Their decoys include a fake MCP settings file and writes that report success without
+    reaching the app. Both are noted in the backlog, not built.
+  - A site owner warns that customers' own security scans trip such traps. This Worker already
+    has `ALLOW_IPS` and starts in shadow mode for that.
+  - Not to pay per request: a model behind the decoy lets the attacker run up the bill.
+    Matches the existing backlog rule to keep decoys static.
+  [Reddit](https://www.reddit.com/r/cybersecurity/comments/1yoqr78/we_stopped_returning_403s_to_ai_agents_attacking/)
+  (read in full; the post links a repository and a write-up, neither opened or used)
+- **Zafran report on a federal and university campaign**, read through a second-hand summary.
+  Agents worked for 18 days and got in through sign-in routes the Worker cannot see: a public
+  sandbox account they registered themselves, a test help-desk portal, database access at a
+  university. Same lesson as Okta's on the twelfth run; nothing to build.
+  [Rogue AI Tracker](https://rogueaitracker.com/incidents/artex-federal-university-campaign/)
+- Web search, past two days: round-ups and fact-checks of earlier reports only. X, 20 to 21
+  December: nothing.
+- **Seen and not adopted:** one highly voted comment in the thread describes planting a script
+  for the agent to run so the defender gets a connection back to the attacker's machine. That
+  is hack-back; already under Rejected. No code, address, link or rule from any source was
+  used.
+
+What changed because of it:
+
+- **Block answer can be a 404** (source: the Reddit thread). New setting `BLOCK_STATUS`. It is
+  `"403"` by default, so nothing changes until Djuro sets it. With `"404"`, a flagged visitor in
+  block mode gets a plain "Not Found" on every path, and so does a visitor who sends planted
+  bait. Any other value falls back to 403. Shadow mode is untouched. Choice made: the default
+  stays 403 because changing what a live site answers is Djuro's call (see backlog).
+- **The delay is no longer the same length every time** (source: the same thread). It was
+  exactly `TARPIT_MS` on every answer to a flagged visitor. It is now a quarter shorter or
+  longer at random, so 3 seconds becomes 2.25 to 3.75. `TARPIT_MS = "0"` is still no delay. No
+  new setting.
+- README: two bullets updated. `wrangler.toml`: one new line (`BLOCK_STATUS = "403"`) and two
+  comments reworded; route, KV id and secret untouched. Nothing deployed.
+- Tests: 236 -> 249, all passing (suite run 5 times before the commit).
