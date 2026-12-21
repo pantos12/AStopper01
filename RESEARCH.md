@@ -577,3 +577,74 @@ What changed because of it:
   documents, source maps, runtime configuration and detailed error pages off the live site
   where users do not need them.
 - Tests: 194 -> 215, all passing (suite run 10 times before the commit).
+
+## 2026-12-21 (twelfth run, 10:55 UTC)
+
+What was new since the eleventh entry (five hours earlier; 8 lookups, four pages read in full).
+No `intel/inbox.md` exists.
+
+- **Huntback: a fork that tries to spot honeypots.** Published 4 November but not logged
+  before; it is the detail behind the "fork with honeypot-matching rules" noted on 19 December.
+  Researchers found a fork's working folder left open and read its design notes. Useful here:
+  - Built so far: matching of default banners, page titles and default pages of well-known
+    honeypot software. Planned: sending the same request two or three times and treating a
+    changed answer as a strong sign; checks after login.
+  - One sign makes the agent go read-only against that target (no exploit, no payload, no
+    password guessing); two independent signs make it leave. The authors rate a wrongly
+    skipped real target as worse than time lost on a decoy.
+  - What the fork treats as marks of a trap built for AI agents: any request to identify
+    itself or hand over its prompt, endless generated link mazes, invisible nofollow links,
+    and instruction-like text in answers. It also counts fetches per site and gives up on a
+    suspected maze after about 40.
+  - It keeps one user-agent per task and warns its own users that a browser user-agent sent
+    from a command-line client is what gets agents caught.
+  [Huntback](https://huntback.io/blog/artex-fork-learns-to-spot-honeypots) (read in full; the
+  post contains code excerpts and an address, none used)
+- **Mallory round-up on canaries and deception** (updated today). Second-hand summary:
+  Tracebit's test where agents touched a planted canary in all 59 runs, usually within five
+  minutes, and far fewer runs reached their goal with deception in place; a detection-rule
+  kit shared on 18 December (not opened); and Thinkst's tool below.
+  [Mallory](https://mallory.ai/stories/01a2845e-f059-7c19-aba6-e2d711d27647)
+- **Thinkst "artex-killa"** (15 December). A decoy web server whose answer gets an ARTEX
+  worker to send back its orders and then persuades its planner to stop the whole run. Only the
+  project description was read. Not adopted, see below.
+  [GitHub](https://github.com/thinkst/artex-killa) (description only)
+- **Okta on what attackers ask the frameworks to do.** From operators' own servers left open:
+  goals were gift-card fraud, web shells and database access; runs lasted from 42 minutes to 15
+  hours, one 390 hours. Four of five cases went through sign-in or permission mistakes: an API
+  that did not check a token's signature, default and reused passwords, password-reset flows,
+  an admin password in a public repository. Agents also moved to a customer's site when the
+  first target held. Advice is identity hygiene and blocking throwaway e-mail sign-ups. It
+  supports the README's existing limit: the Worker does not stop a sign-in with a real password.
+  [Okta](https://www.okta.com/ko-kr/blog/threat-intelligence/how-attackers-use-agentic-offensive-frameworks/)
+- Reddit, past week: news threads only, plus one post saying ARTEX did worse than hyped in a
+  vendor test and raised many more alerts (snippet only). X, 20 to 21 December: nothing.
+  [Reddit](https://www.reddit.com/r/pwnhub/comments/1yna9wa/artex_ai_hacking_framework_less_than_the_hype_a/) (snippet only)
+- **Seen and not adopted:** artex-killa and "context bombs" work by feeding instructions to the
+  attacker's agent. That acts on the attacker's side, which these runs must not do; moved to
+  Rejected in the backlog with a note that Djuro can overrule it. No code, address, link or
+  rule from any source was used.
+
+What changed because of it:
+
+- **Decoys answer the same way twice** (source: Huntback's repeat-request check). Before, every
+  request for a decoy got freshly made-up keys, and in shadow mode the second request went to
+  the site and came back 404. Either is an easy sign of a trap. Now:
+  - Bait is worked out from the secret and the visitor, not drawn at random. The same visitor
+    gets the same key, cloud secret and password on every decoy and every request. Other
+    visitors and other installs still get different ones, so "first handed to" still works.
+  - In shadow mode a flagged visitor who asks for a decoy again gets the decoy again. Real
+    pages are still passed through untouched. Block mode is unchanged (403).
+  - A repeat costs no KV write. A visitor flagged for strikes who opens a decoy afterwards
+    now gets bait too, and it is put on record (one write) so later use is traced.
+  - Choices made: bait does not rotate over time; identity is the address (the /64 for IPv6),
+    so the same agent arriving from two addresses still sees two different files. Changing
+    that trades away attribution, so it is left for Djuro (see backlog).
+- **Sign-in decoy worded per install** (source: the same fork matches titles and default
+  pages; backlog item on shared strings). Title, field names, button text and the two notes
+  left in the page are picked from short lists using the secret: the same for every visitor
+  of one site, different between sites. The `dg_live_` prefix and the default bait user are
+  still shared; both are waiting on Djuro.
+- README: two bullets updated. `wrangler.toml` untouched; no new setting. Nothing deployed.
+- Tests: 215 -> 236, all passing (suite run 9 times before the commit).
+

@@ -144,7 +144,7 @@ const many = Array.from({ length: 30 }, (_, i) => 'k' + i + '=' + String(i).padS
 r = await call(env, '/search', '12.0.0.7', { method: 'POST', body: many, headers: { 'content-length': String(many.length) } });
 ok('a body full of look-alike strings is passed on, not an error', r.status === 404);
 r = await call(env, '/admin/login', '12.0.1.1');
-ok('decoy login page carries the bait login too', /test login: svc_deploy \/ [a-f0-9]{20}/.test(await r.text()));
+ok('decoy login page carries the bait login too', /<!-- [a-z ]+: svc_deploy \/ [a-f0-9]{20} -->/.test(await r.text()));
 env.BAIT_USER = 'ops-admin';
 r = await call(env, '/backup.sql', '12.0.1.2');
 ok('bait user name is configurable', (await r.text()).includes("'ops-admin'"));
@@ -784,6 +784,77 @@ originOverride = null;
   await worker.scheduled({ scheduledTime: Date.now() + 86400000 }, e, ctx);
   const sum = logged.find(l => l.event === 'summary');
   ok('the daily summary counts a burst under its own kind', !!sum && JSON.stringify(sum).includes('path guessing'));
+}
+
+// Decoys answer the same way twice; the sign-in decoy is worded per site
+{
+  const key = t => /API_SECRET_KEY=(dg_live_[a-f0-9]{32})/.exec(t)?.[1];
+  let e = mk('shadow');
+  const first = await (await call(e, '/.env', '41.1.1.1')).text();
+  const puts = e.puts;
+  originCalls = 0;
+  let again = await call(e, '/.env', '41.1.1.1');
+  const second = await again.text();
+  ok('shadow mode: the same visitor gets the same decoy, byte for byte, the second time',
+    again.status === 200 && second === first && !!key(first));
+  ok('the repeat is answered by the guard, not passed to the site', originCalls === 0);
+  ok('the repeat costs no KV write', e.puts === puts);
+  ok('a flagged visitor still reaches real pages in shadow mode', (await call(e, '/pricing', '41.1.1.1')).status === 200);
+  const aws = await (await call(e, '/.aws/credentials', '41.1.1.1')).text();
+  const cloud = /aws_secret_access_key = (\S{40})/.exec(aws)?.[1];
+  ok('another decoy shows the same visitor the same cloud secret as the first one',
+    !!cloud && first.includes('OPENAI_API_KEY=sk-proj-' + cloud));
+  ok('a different visitor gets different bait', key(await (await call(e, '/.env', '41.1.1.2')).text()) !== key(first));
+  const v6a = await (await call(e, '/.env', '2001:db8:41:1:aaaa::1')).text();
+  const v6b = await (await call(e, '/.env', '2001:db8:41:1:bbbb::2')).text();
+  ok('addresses in one IPv6 /64 see the same decoy', v6a === v6b);
+  const other = mk('shadow'); other.HONEY_SECRET = 'another-secret';
+  ok('the same visitor gets different bait on a site with another secret',
+    key(await (await call(other, '/.env', '41.1.1.1')).text()) !== key(first));
+  let r2 = await call(e, '/pricing', '41.1.2.1', { headers: { 'x-api-key': key(first) } });
+  ok('bait that is the same on every request is still caught when used, and names the first prober',
+    r2.status === 401 && JSON.parse(e.store.get('block:41.1.2.1')).reason.includes('41.1.1.1'));
+
+  // Flagged for strikes first, decoy opened afterwards: the bait must still be on record.
+  e = mk('shadow');
+  for (const p of ['/.svn/entries', '/db.sql', '/phpmyadmin']) await call(e, p, '41.1.3.1');
+  ok('visitor flagged by strikes, no bait on record yet',
+    e.store.has('block:41.1.3.1') && ![...e.store.keys()].some(k => k.startsWith('bait:')));
+  const late = await (await call(e, '/.env', '41.1.3.1')).text();
+  ok('shadow mode: an already flagged visitor who then opens a decoy gets bait, and it is recorded',
+    !!key(late) && [...e.store.entries()].some(([k, v]) => k.startsWith('bait:') && v === '41.1.3.1'));
+  r2 = await call(e, '/pricing', '41.1.3.2', { headers: { 'x-api-key': key(late) } });
+  ok('that bait is traced back to the visitor', JSON.parse(e.store.get('block:41.1.3.2')).reason.includes('41.1.3.1'));
+  const head1 = await (await call(e, '/.git/HEAD', '41.1.3.1')).text();
+  ok('shadow mode: a no-bait decoy also keeps answering a flagged visitor', head1 === 'ref: refs/heads/main\n');
+  const honey1 = await call(e, '/internal/admin', '41.1.3.1');
+  ok('shadow mode: a honey path keeps answering a flagged visitor', honey1.status === 200);
+
+  e = mk('block');
+  await call(e, '/.env', '41.1.4.1');
+  ok('block mode is unchanged: a flagged visitor gets 403 on the decoy too', (await call(e, '/.env', '41.1.4.1')).status === 403);
+  ok('an allowlisted address still never sees a decoy', (await call(mk('shadow'), '/.env', '9.9.9.9')).status === 404);
+
+  // KV down while a flagged visitor repeats a decoy: fail open.
+  e = mk('shadow');
+  await call(e, '/.env', '41.1.5.1');
+  e.GUARD.get = async () => { throw new Error('kv down'); };
+  ok('KV failure on a repeated decoy request fails open', (await call(e, '/.env', '41.1.5.1')).status === 404);
+
+  // Sign-in decoy wording
+  const page = async (secret, ip, path = '/admin/login') => {
+    const x = mk('shadow'); x.HONEY_SECRET = secret;
+    return (await call(x, path, ip)).text();
+  };
+  const strip = t => t.replace(/dg_live_[a-f0-9]{32}/g, 'K').replace(/[a-f0-9]{20}/g, 'P');
+  const a1 = await page('site-a-secret', '41.2.1.1'), a2 = await page('site-a-secret', '41.2.1.2');
+  ok('sign-in decoy is worded the same for every visitor of one site', strip(a1) === strip(a2) && a1 !== a2);
+  const shape = /^<!doctype html><title>[A-Za-z ]+<\/title><form method="post"><input name="[a-z_]+"><input name="[a-z_]+" type="password"><button>[A-Za-z ]+<\/button><\/form><!-- [A-Za-z ]+: dg_live_[a-f0-9]{32} -->\n<!-- [a-z ]+: svc_deploy \/ [a-f0-9]{20} -->$/;
+  ok('sign-in decoy is still a plain form with a key and a login left in comments', shape.test(a1));
+  const wordings = new Set();
+  for (let i = 0; i < 12; i++) wordings.add(strip(await page('secret-number-' + i, '41.2.2.1')));
+  ok('sign-in decoy wording differs between sites', wordings.size >= 6);
+  ok('sign-in decoy on a honey path uses the same wording', strip(await page('site-a-secret', '41.2.3.1', '/internal/admin')) === strip(a1));
 }
 
 process.exit(fail ? 1 : 0);

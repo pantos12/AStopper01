@@ -47,6 +47,13 @@ One or two items are taken per automatic run, top first unless research says oth
 - [x] README note: take API documents, source maps and runtime configuration off the live site
       where users do not need them (2026-12-21, eleventh run; sources: Palo Alto Networks,
       Armorer Labs).
+- [x] Decoys answer the same way twice: bait is worked out from the secret and the visitor, so
+      a repeat request returns the same file; in shadow mode a flagged visitor keeps getting the
+      decoy instead of the site's 404 (2026-12-21, twelfth run; source: Huntback on a fork that
+      re-sends a request and treats a changed answer as a honeypot sign).
+- [x] Shared strings, part two: the decoy sign-in page's title, field names, button and comment
+      wording are chosen from the secret (2026-12-21, twelfth run; source: Huntback, the fork
+      matches page titles and default pages).
 
 ## Open
 
@@ -162,9 +169,36 @@ One or two items are taken per automatic run, top first unless research says oth
 - [ ] Read-back signal: a successful write to a route in `SENSITIVE_PATHS` followed at once by
       a read of the same path, several times over. Second-hand and common in real apps too, so
       only alongside other strikes. (Source: Armorer Labs summary, 2026-12-21.)
+- [ ] Repeat-answer follow-ups. Decisions for Djuro: bait is per visitor, so an agent that
+      fetches the same decoy from two addresses still sees two different keys (one key per site
+      would fix that but lose "who was it first handed to"; the client fingerprint could be a
+      middle way); and in block mode a decoy answers 200 once and 403 afterwards, which is also
+      a change between two requests ("distract" mode above would cover it). Not done: the bait
+      never rotates for a visitor; the strike-flagged visitor's first decoy hit in shadow mode
+      raises no second alert. (Source: Huntback, 2026-12-21.)
+- [ ] Hidden link is a known trap sign: the same fork lists invisible nofollow links,
+      requests for self-identification and instruction-like text in answers as marks of an
+      anti-AI trap. The opt-in hidden link uses `hidden` and `rel="nofollow"` and the fixed text
+      "Admin". Decision for Djuro: drop `nofollow` (robots.txt already keeps good crawlers
+      away) and vary the text, or leave the opt-in as is. The Worker never asks a client to
+      identify itself and puts no instructions in answers; keep it that way. (Source: Huntback.)
+- [ ] One signal makes that fork go read-only (no exploit, no payload, no password guessing)
+      and two make it leave. For a site owner that is a good outcome, so being recognised as a
+      decoy is not a failure here; being unrecognised matters only for catching bait use later.
+      No change needed. (Source: Huntback.)
+- [ ] Decoys that still do not fit their path: `/wp-login.php` and `/phpinfo.php` answer with
+      the generic sign-in form, not something shaped like WordPress or PHP. Belongs to the open
+      "decoy set per stack" item. (Source: Huntback, default pages are matched.)
+- [ ] Sign-up abuse: agents register accounts with throwaway e-mail addresses and reuse
+      credentials from demo tenants. Out of the Worker's reach unless the owner names a sign-up
+      route; a README note at most. (Source: Okta, 2026-12-21.)
 
 ## Rejected
 
 - Hack-back / counter-exploitation lures (ArtexPot style), including scripts that claim to shut an
   attacking agent down remotely. Offensive and legally risky; out of scope.
 - Counting `.js.map` 404s as strikes: browsers with developer tools open request them.
+- Answers that talk an attacking agent into revealing its orders or stopping itself (Thinkst's
+  artex-killa, "context bombs"). It works by sending instructions to the attacker's agent, which
+  is acting on the attacker's side; the brief for these runs rules that out. Listed here so
+  Djuro can overrule it: it is passive text, not code, and two vendors report strong results.

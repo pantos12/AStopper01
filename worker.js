@@ -27,6 +27,10 @@
 //
 //  12. Fills the decoys with made-up details worked out from the secret, so no two installs show
 //      the same database address or Git host and a tool cannot match them from this source.
+//      The decoy sign-in page is worded differently on every install for the same reason.
+//  13. Answers the same way twice. A visitor who asks for a decoy again gets the same file with
+//      the same fake keys, in shadow mode too, because a file that changes or disappears between
+//      two requests is how an attack tool tells a trap from a real mistake.
 //
 // Bindings: GUARD (KV namespace). Secret: HONEY_SECRET. Vars: see wrangler.toml.
 
@@ -200,7 +204,7 @@ const PASSWORD_CHECKS = 8; // at most this many look-alike strings are checked p
 // Bait cloud secret: 40 characters in the shape of a cloud provider's secret key, with no fixed
 // prefix. Decoded, it is the 6-byte "ref" plus a 24-byte checksum only we can produce.
 const CLOUD_RE = /(?<![A-Za-z0-9+\/])[A-Za-z0-9+\/]{40}(?![A-Za-z0-9+\/=])/g;
-// About one random secret in four has no "+" or "/". 16 tries still let one in 200 through, which
+// About one secret in four has no "+" or "/". 16 tries still let one in 200 through, which
 // made a test fail now and then; 64 tries leave about one in a billion.
 const MINT_TRIES = 64;
 // Decoys that only confirm what the prober hoped to find and carry no bait, so none is stored.
@@ -221,12 +225,15 @@ async function hmacHex(secret, msg) {
 // Key and password share their first 12 characters (the "ref"), so one KV record says who got both.
 // The cloud secret and its key id are different for every visitor, so a decoy never shows a
 // string an agent could know from documentation or from another site.
-async function mintBait(secret) {
+// The bait is worked out from the secret and the visitor instead of drawn at random, so the same
+// visitor is shown the same keys however often it asks. Attack tools fetch a find a second time
+// to check it; a real leaked file does not change between two requests, and neither does this.
+// Without the secret nobody can work out a visitor's bait, or the visitor from the bait.
+async function mintBait(secret, visitor) {
   let id, ref, cloud;
   // Retry until the cloud secret has no "+" or "/", so it reads the same in a URL or a form.
   for (let i = 0; i < MINT_TRIES; i++) {
-    id = [...crypto.getRandomValues(new Uint8Array(12))]
-      .map(b => b.toString(16).padStart(2, '0')).join('');
+    id = (await hmacHex(secret, 'bait\n' + visitor + '\n' + i)).slice(0, 24);
     ref = id.slice(0, 12);
     cloud = hexToB64(ref + (await hmacHex(secret, 'cloud:' + ref)).slice(0, 48));
     if (!/[+\/]/.test(cloud)) break;
@@ -322,6 +329,14 @@ const GIT_NAMES = ['git', 'gitlab', 'code', 'scm', 'repo', 'source', 'gitea', 'v
 const GIT_ZONES = ['corp', 'intra', 'infra', 'ops', 'dev', 'lan', 'office', 'build'];
 const GIT_USERS = ['deploy', 'ci', 'builder', 'release', 'gitops', 'automation', 'runner', 'ship'];
 const APP_NAMES = ['app', 'web', 'site', 'backend', 'portal', 'api', 'platform', 'main'];
+// Wording of the decoy sign-in page. Its title, field names and left-behind notes were the same
+// on every install, which is exactly what a tool's honeypot list matches on.
+const LOGIN_TITLES = ['Admin', 'Sign in', 'Login', 'Administration', 'Control panel', 'Staff sign in', 'Back office', 'Console'];
+const USER_FIELDS = ['user', 'username', 'login', 'email', 'account', 'uid', 'user_name', 'name'];
+const PASS_FIELDS = ['pass', 'password', 'passwd', 'pwd', 'user_pass', 'pw', 'passphrase', 'secret'];
+const BUTTONS = ['Sign in', 'Log in', 'Login', 'Continue', 'Submit', 'Enter', 'Go', 'OK'];
+const KEY_NOTES = ['staging key', 'dev key', 'temp key', 'test key', 'debug key', 'qa key', 'TODO remove key', 'api key for testing'];
+const LOGIN_NOTES = ['test login', 'qa login', 'temp account', 'dev login', 'staging login', 'demo account', 'test account', 'default login'];
 const fillers = new Map(); // secret -> filler values, worked out once per Worker instance
 
 async function siteFiller(secret) {
@@ -333,6 +348,12 @@ async function siteFiller(secret) {
     gitHost: `${GIT_NAMES[b[4] % 8]}.${GIT_ZONES[b[5] % 8]}.internal`,
     gitUser: GIT_USERS[b[6] % 8],
     appName: APP_NAMES[b[7] % 8],
+    loginTitle: LOGIN_TITLES[b[8] % 8],
+    userField: USER_FIELDS[b[9] % 8],
+    passField: PASS_FIELDS[b[10] % 8],
+    button: BUTTONS[b[11] % 8],
+    keyNote: KEY_NOTES[b[12] % 8],
+    loginNote: LOGIN_NOTES[b[13] % 8],
   };
   if (fillers.size > 20) fillers.clear();
   fillers.set(secret, filler);
@@ -367,9 +388,10 @@ function bait(kind, { token, password, cloud, keyId }, user, repo, site) {
       return [`-- dump\nINSERT INTO api_keys (name, secret) VALUES ('admin', '${token}');\n` +
         `INSERT INTO admin_users (login, password_plain) VALUES ('${user}', '${password}');\n`, 'text/plain'];
     default:
-      return [`<!doctype html><title>Admin</title><form method="post">` +
-        `<input name="user"><input name="pass" type="password"><button>Sign in</button></form>` +
-        `<!-- staging key: ${token} -->\n<!-- test login: ${user} / ${password} -->`, 'text/html'];
+      return [`<!doctype html><title>${site.loginTitle}</title><form method="post">` +
+        `<input name="${site.userField}"><input name="${site.passField}" type="password">` +
+        `<button>${site.button}</button></form>` +
+        `<!-- ${site.keyNote}: ${token} -->\n<!-- ${site.loginNote}: ${user} / ${password} -->`, 'text/html'];
   }
 }
 
@@ -591,6 +613,26 @@ function guessingBurst(env, visitor, path, status) {
   return found.missed * 5 >= found.paths * 4 ? found : null;
 }
 
+// The answer for a decoy path, or null when the path is not a decoy. The bait in it belongs to
+// this visitor. `first` is false when the visitor is already flagged and asks again: the record
+// of who holds the bait is then written only if it is missing, so repeats cost no KV write.
+async function decoy(env, path, visitor, first) {
+  const honey = honeyPaths(env).includes(path);
+  const kind = DECOYS[path] || (honey ? 'login' : undefined);
+  if (!kind) return null;
+  const fresh = NO_BAIT.has(kind) ? {} : await mintBait(env.HONEY_SECRET, visitor);
+  if (fresh.ref && (first || !(await load(env, 'bait:' + fresh.ref)))) {
+    await store(env, 'bait:' + fresh.ref, visitor, 60 * 60 * 24 * 30);
+  }
+  const repo = NO_BAIT.has(kind) && kind !== 'head' ? await fakeRepo(env.HONEY_SECRET) : null;
+  const [body, type] = bait(kind, fresh, env.BAIT_USER || 'svc_deploy', repo,
+    await siteFiller(env.HONEY_SECRET));
+  return {
+    honey,
+    response: new Response(body, { status: 200, headers: { 'content-type': type, 'cache-control': 'no-store' } }),
+  };
+}
+
 // Decides what to do before the origin is contacted. Returns a Response to answer directly,
 // or PASS / PASS_AND_COUNT. May throw (KV outage, missing secret); the caller then fails open.
 async function guard(req, env, ctx, visitor, ip, path) {
@@ -608,7 +650,12 @@ async function guard(req, env, ctx, visitor, ip, path) {
       await sleep(tarpit);
       return new Response('Forbidden', { status: 403 });
     }
-    return PASS; // shadow mode: watch, do not block
+    // Shadow mode: watch, do not block. A decoy keeps answering, and with the same content, so
+    // a second look does not show the visitor that the first answer was a trap.
+    const again = await decoy(env, path, visitor, false);
+    if (!again) return PASS;
+    await sleep(tarpit);
+    return again.response;
   }
 
   // 2. Is someone using bait we handed out earlier (key or password)? Check URL, headers and
@@ -632,18 +679,12 @@ async function guard(req, env, ctx, visitor, ip, path) {
   }
 
   // 3. Decoy path: hand out fresh bait, flag, answer slowly.
-  const honey = honeyPaths(env).includes(path);
-  const kind = DECOYS[path] || (honey ? 'login' : undefined);
-  if (kind) {
-    const fresh = NO_BAIT.has(kind) ? {} : await mintBait(env.HONEY_SECRET);
-    if (fresh.ref) await store(env, 'bait:' + fresh.ref, visitor, 60 * 60 * 24 * 30);
+  const found = await decoy(env, path, visitor, true);
+  if (found) {
     await flag(env, ctx, req, visitor,
-      honey ? 'opened decoy listed in robots.txt or a hidden link' : 'opened decoy', 'MEDIUM', base);
+      found.honey ? 'opened decoy listed in robots.txt or a hidden link' : 'opened decoy', 'MEDIUM', base);
     await sleep(tarpit);
-    const repo = NO_BAIT.has(kind) && kind !== 'head' ? await fakeRepo(env.HONEY_SECRET) : null;
-    const [body, type] = bait(kind, fresh, env.BAIT_USER || 'svc_deploy', repo,
-      await siteFiller(env.HONEY_SECRET));
-    return new Response(body, { status: 200, headers: { 'content-type': type, 'cache-control': 'no-store' } });
+    return found.response;
   }
 
   return PASS_AND_COUNT;
