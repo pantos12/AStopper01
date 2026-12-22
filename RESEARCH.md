@@ -865,3 +865,73 @@ What changed because of it:
 - README: one bullet added. `wrangler.toml`: one new line under `[vars]` (`CLIENT_MIX`);
   route, KV id and secrets untouched. Nothing deployed.
 - Tests: 309 -> 323, all passing (suite run 3 times before the commit).
+
+## 2026-12-22 (seventeenth run, 10:55 UTC)
+
+What was new since the sixteenth entry (five hours earlier). No `intel/inbox.md` exists.
+**The Firecrawl account was still out of credits** (allowance resets about 22:37 UTC), so this
+run again used plain web search: 4 searches (the Reddit one was refused by the search service)
+and 5 pages read through a reader, all from stored copies one to two days old. No X search was
+possible. Nothing published in the last five hours turned up; the pages below are older ones
+this log had not covered.
+
+- **A one-person honeypot write-up** (alphasec, 8 December, updated 18 December; the framework is
+  not named, the author infers an AI agent from the behaviour). The only page this run with
+  request-level detail:
+  - The agent read a database connection string in the fake `.env`, took the password out of
+    it and sent it in a Basic sign-in header to a protected page 27 seconds later, then tried
+    other pairs. None of the 50 ordinary scanners that downloaded the file ever used it.
+  - Order of work: home page, then configuration and API-description paths, sign-in and
+    dashboard; a quiet gap of about 19 minutes; a short sign-in spray a second apart; a
+    word-list sweep of about 10,000 paths in four minutes from other addresses sharing one
+    browser user-agent; then made-up paths to test whether "found" answers were real.
+  - About one request a second with pauses of 4 to 90 seconds in between, read as a rate
+    limiter plus model thinking time. Fits the burst-and-pause notes of earlier runs.
+  - It hardly ever sent back the session cookie it was given, replayed one once minutes later,
+    and tried write methods on a read-only route using field names it had read.
+  - Background traffic: 16 addresses asked for 43 different AI-tool settings and credential
+    paths (tool-server settings files, assistants' credential files, agent instruction files).
+    Three addresses posed as a load balancer's health check; the author warns against
+    allowlisting by user-agent.
+  [alphasec](https://alphasec.io/ai-pentesting-agents-in-the-wild-what-my-honeypot-saw/)
+- **F5 Labs overview** (23 November). No request-level data. Says per-request rules rarely
+  catch these agents unless they name themselves; stateful and behaviour-based controls do
+  better; after an address block the agent changes proxy, after a WAF block it turns to APIs
+  and business logic. Nothing to add to the Worker.
+  [F5 Labs](https://www.f5.com/labs/articles/the-artex-framework)
+- **Hive Security comparison of five frameworks** (18 December). Second-hand summary of vendor
+  reports already in this log. The user-agents it lists are already counted (checked against
+  `TOOL_UA`). Repeats that found credentials are used at once, and that a block should come
+  with ending sessions and tokens (already a README note).
+  [Hive Security](https://hivesecurity.gitlab.io/blog/how-five-ai-frameworks-run-an-intrusion/)
+- **Huntress** (7 December) is about what happens on a server after a break-in, and
+  **Cloudflare's September post** is a product overview that does not name these frameworks.
+  Nothing for the web edge in either.
+  [Huntress](https://www.huntress.com/blog/detecting-artex-intrusions),
+  [Cloudflare](https://blog.cloudflare.com/ai-era-framework/)
+- **Seen and not adopted:** the exact product file names from the honeypot list, user-agent
+  strings, file-name marks from server intrusions, the task-number mark (again; see BACKLOG).
+  No code, address, domain, link or rule from any source was used.
+
+What changed because of it:
+
+- **Database address in the decoy `.env`** (source: alphasec). One new line,
+  `DATABASE_URL=postgres://user:password@host:5432/name`, built from values the file already
+  shows: the per-site database user and private address, and the visitor's bait password. The
+  password was already caught in URLs, headers (Basic included) and small bodies, so no
+  detection code changed; the bait now sits where an agent was seen to pick it up.
+  Choice made: the same bait password as the `ADMIN_PASSWORD` line, not a second one, to keep
+  one password per visitor.
+- **Decoy AI-tool settings files** (sources: alphasec; a Reddit thread noted on the thirteenth
+  run). `/.mcp.json`, `/.cursor/mcp.json` and `/.vscode/mcp.json` answer with a short JSON
+  file in the usual tool-server layout: one entry named after the per-site application name,
+  the made-up `.internal` Git host as its address, and the visitor's planted key as the sign-in
+  header. Opening one flags the visitor like any decoy; using the key later flags the user and
+  names the first prober.
+  Choices made: three generic paths only, written from general knowledge of that file layout,
+  not copied from the page's list; no decoys named after one vendor's credential files (left
+  for Djuro, see BACKLOG); these paths start with a dot, which no site serves to visitors, and
+  a miss on them already counted as a strike; static text, the only address in it is the
+  private-use host; no new setting.
+- README: one bullet added. `wrangler.toml` untouched. Nothing deployed.
+- Tests: 323 -> 340, all passing (suite run 3 times before the commit).

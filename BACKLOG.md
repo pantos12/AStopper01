@@ -68,6 +68,12 @@ One or two items are taken per automatic run, top first unless research says oth
       command-line client is one strike, at most once in ten minutes, never a flag by itself;
       counted in memory, `CLIENT_MIX = "off"` switches it off (2026-12-22, sixteenth run;
       sources: Elastic's hunt as described in the CSA fingerprints note, Vectra).
+- [x] Database address with the bait password in the decoy `.env` (2026-12-22, seventeenth run;
+      source: alphasec honeypot write-up, the agent took a password from such a line and tried
+      it on a sign-in page 27 seconds later).
+- [x] Decoy AI-tool settings files: `/.mcp.json`, `/.cursor/mcp.json` and `/.vscode/mcp.json`
+      answer with a tool-server entry that carries the planted key (2026-12-22, seventeenth run;
+      sources: alphasec, 16 addresses asked for 43 such paths; Reddit, 2026-12-21).
 
 ## Open
 
@@ -261,6 +267,26 @@ One or two items are taken per automatic run, top first unless research says oth
 - [ ] Research tooling: on 2026-12-22 the Firecrawl account had no credits left, so that run
       used plain web search and could not search X. Decision for Djuro: run less often (five
       runs a day find little that is new) or add credits.
+- [ ] AI-tool decoy follow-ups. Decision for Djuro: whether to add decoys named after specific
+      AI products' credential files (the honeypot saw requests for several vendors' files by
+      name; the three added so far are the generic tool-server settings file). Not done: the
+      instruction files agents read (`/AGENTS.md` and similar) and the agent-card paths under
+      `/.well-known/`, which some real sites now publish, so they cannot be decoys by default.
+      (Source: alphasec, 2026-12-22.)
+- [ ] Stateless visitor: the honeypot's agent sent almost every request without the session
+      cookie it had been given (169 sessions in 170 requests), then replayed one cookie minutes
+      later against another path and tried made-up cookie values. A possible signal for sites
+      that set a session cookie: many requests that never return it. Needs the cookie name as a
+      setting; people with cookies blocked look the same. (Source: alphasec.)
+- [ ] Writes on a route that answers 404: the same agent tried POST, PUT, PATCH, DELETE and
+      OPTIONS on a read-only route with bodies built from the fields it had read. Possible
+      strike: three or more different write methods refused on one path in a minute. (Source:
+      alphasec.)
+- [ ] Do not trust a health-checker user-agent: background scanners posed as a load balancer's
+      health check. The Worker has no user-agent allowlist; keep it that way (`ALLOW_IPS` is by
+      address only). No change needed. (Source: alphasec.)
+- [ ] Research tooling, again: the Firecrawl account was out of credits on the seventeenth run
+      too (third run in a row for X search). Same decision for Djuro as above.
 
 ## Rejected
 

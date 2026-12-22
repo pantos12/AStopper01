@@ -1080,4 +1080,48 @@ ok('an allowlisted address may run a scanner', (await call(env, '/', '9.9.9.9'))
   ok('an allowlisted address is never counted', strikes(e, '9.9.9.9') === 0);
 }
 
+// Database address in the decoy .env, and decoy AI-tool settings files
+{
+  const e = mk('block');
+  const envText = await (await call(e, '/.env', '60.0.0.1')).text();
+  const m = /^DATABASE_URL=postgres:\/\/([a-z_]+):([a-f0-9]{20})@(10\.\d+\.\d+\.\d+):5432\/([a-z]+)$/m.exec(envText);
+  ok('decoy .env has a database address with a password in it', !!m);
+  ok('its user and host match the other lines of the file',
+    !!m && envText.includes('DB_USER=' + m[1] + '\n') && envText.includes('DB_HOST=' + m[3] + '\n'));
+  ok('its password is the visitor\'s bait password', !!m && envText.includes('ADMIN_PASSWORD=' + m[2] + '\n'));
+  r = await call(e, '/staff', '60.0.0.2', { headers: { authorization: 'Basic ' + btoa('admin:' + m[2]) } });
+  ok('that password in a Basic sign-in header from a new address is caught', r.status === 403 &&
+    JSON.parse(e.store.get('block:60.0.0.2')).reason.includes('60.0.0.1'));
+  r = await call(e, '/pricing?dsn=' + encodeURIComponent(`postgres://${m[1]}:${m[2]}@db/app`), '60.0.0.3');
+  ok('the whole connection string in a URL is caught', r.status === 403);
+
+  const files = {};
+  const sh = mk('shadow'); // in block mode the second request would already be refused
+  for (const p of ['/.mcp.json', '/.cursor/mcp.json', '/.vscode/mcp.json']) {
+    r = await call(sh, p, '61.0.0.1');
+    files[p] = await r.text();
+    ok('AI-tool settings decoy answers as JSON: ' + p, r.status === 200 && r.headers.get('content-type') === 'application/json');
+  }
+  const conf = JSON.parse(files['/.mcp.json']);
+  const servers = Object.values(conf.mcpServers || {});
+  const key = /^Bearer (dg_live_[a-f0-9]{32})$/.exec(servers[0]?.headers?.Authorization || '')?.[1];
+  ok('it lists one tool server with a planted key', servers.length === 1 && !!key);
+  ok('the server address is a made-up .internal host and nothing else is linked',
+    /^https:\/\/[a-z]+\.[a-z]+\.internal\/mcp$/.test(servers[0].url) && (files['/.mcp.json'].match(/https?:\/\//g) || []).length === 1);
+  ok('the three files are the same for one visitor', new Set(Object.values(files)).size === 1);
+  ok('in block mode it answers once with the same file', await (await call(e, '/.mcp.json', '61.0.0.1')).text() === files['/.mcp.json']);
+  ok('opening one flags the visitor', (await call(e, '/pricing', '61.0.0.1')).status === 403 &&
+    JSON.parse(e.store.get('block:61.0.0.1')).reason === 'opened decoy');
+  r = await call(e, '/pricing', '61.0.0.2', { headers: { authorization: 'Bearer ' + key } });
+  ok('its key used from a new address is caught and traced back', r.status === 403 &&
+    JSON.parse(e.store.get('block:61.0.0.2')).reason.includes('61.0.0.1'));
+  const other = await (await call(e, '/.mcp.json', '61.0.0.9')).text();
+  ok('another visitor gets a different key', other !== files['/.mcp.json']);
+  ok('allowlisted address gets the site\'s own answer', (await call(e, '/.cursor/mcp.json', '9.9.9.9')).status === 404);
+  const s = mk('shadow');
+  const a = await (await call(s, '/.mcp.json', '62.0.0.1')).text();
+  const b = await (await call(s, '/.mcp.json', '62.0.0.1')).text();
+  ok('shadow mode serves the same settings file twice', a === b && s.store.has('block:62.0.0.1'));
+}
+
 process.exit(fail ? 1 : 0);

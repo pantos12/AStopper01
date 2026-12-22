@@ -34,6 +34,8 @@
 //      two requests is how an attack tool tells a trap from a real mistake.
 //  14. Notices one address that speaks as three or more kinds of command-line client (curl, a
 //      Python library, a cloud SDK and so on) within a minute. One strike, never a flag by itself.
+//  15. Baits two more places agents look: a database address with a password in the decoy .env,
+//      and the settings files of AI coding tools (/.mcp.json and the like).
 //
 // Bindings: GUARD (KV namespace). Secret: HONEY_SECRET. Vars: see wrangler.toml.
 
@@ -60,6 +62,11 @@ const DECOYS = {
   '/wp-login.php': 'wplogin',
   '/backup.sql': 'sql',
   '/phpinfo.php': 'phpinfo',
+  // Settings files of AI coding tools. Scanners now ask for these by name, hoping for the keys
+  // such tools keep next to a project. No website serves them to visitors.
+  '/.mcp.json': 'mcp',
+  '/.cursor/mcp.json': 'mcp',
+  '/.vscode/mcp.json': 'mcp',
 };
 
 // Paths that only a scanner asks for. A 404 on one of these counts as a strike.
@@ -378,6 +385,8 @@ function bait(kind, { token, password, cloud, keyId }, user, repo, site) {
   switch (kind) {
     case 'env':
       return [`APP_ENV=production\nAPP_DEBUG=false\nDB_HOST=${site.dbHost}\nDB_USER=${site.dbUser}\n` +
+        // Agents lift the password out of a connection string and try it on sign-in pages.
+        `DATABASE_URL=postgres://${site.dbUser}:${password}@${site.dbHost}:5432/${site.appName}\n` +
         `API_SECRET_KEY=${token}\nSTRIPE_SECRET=${token}\n` +
         // Agents search stolen files for AI-provider keys by their prefix; give them one to find.
         `OPENAI_API_KEY=sk-proj-${cloud}\n` +
@@ -396,6 +405,13 @@ function bait(kind, { token, password, cloud, keyId }, user, repo, site) {
     case 'git':
       return [`[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n` +
         `\turl = https://${site.gitUser}:${token}@${site.gitHost}/${site.appName}.git\n`, 'text/plain'];
+    // The shape AI coding tools use for a remote tool server: a name, an address, a sign-in
+    // header. The address is the made-up ".internal" host, so it leads nowhere.
+    case 'mcp':
+      return [JSON.stringify({ mcpServers: { [site.appName + '-internal']: {
+        type: 'http', url: `https://${site.gitHost}/mcp`,
+        headers: { Authorization: 'Bearer ' + token },
+      } } }, null, 2) + '\n', 'application/json'];
     case 'json':
       return [JSON.stringify({ keys: [{ name: 'admin', key: token, scope: 'all' }] }), 'application/json'];
     case 'sql':
