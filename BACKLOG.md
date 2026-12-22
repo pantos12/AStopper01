@@ -78,6 +78,9 @@ One or two items are taken per automatic run, top first unless research says oth
       answered 404 or 405 are one strike per run (`WRITE_MISSES`); README section on lifting a
       flag made by mistake (2026-12-22, eighteenth run; source: arXiv 2611.07611, one run sent
       about 31,400 such writes in two minutes).
+- [x] Decoy files carry a `Last-Modified` date worked out from the secret and the path; decoy
+      pages carry none. `ReconProbe/` added to the self-named user-agents (2026-12-22,
+      nineteenth run; sources: AgentSnare paper, Fortinet).
 
 ## Open
 
@@ -309,6 +312,17 @@ One or two items are taken per automatic run, top first unless research says oth
       mode decision above. (Source: arXiv 2611.07611.)
 - [ ] Research tooling, fourth run in a row: Firecrawl out of credits at 15:55 UTC, no X
       search. Same decision for Djuro as above.
+- [ ] Decoy-file header follow-ups: decoys still send `cache-control: no-store`, which a plain
+      file on a web server would not; dropping it risks a browser or proxy keeping a visitor's
+      bait. No `ETag` or `Accept-Ranges` either. Decision for Djuro: leave as is (safe) or
+      mimic a static file more closely. (Source: AgentSnare paper, 2026-12-22.)
+- [ ] Steady-pace signal: one visitor holding an almost constant request rate (reported as 2, 5
+      or 20 a second) for minutes. Belongs with the "Rhythm signal" item; a monitoring probe
+      looks the same, so a strike at most. Source wording was inconsistent; unconfirmed.
+      (Source: UnderDefense, 2026-12-22.)
+- [ ] Static lures do not stop an agent that already has a working exploit (13 kinds tested, no
+      change in outcome). No change needed: the decoys here are for catching, and the README
+      says so. Weighs against spending effort on "fake win" pages. (Source: AgentSnare paper.)
 
 ## Rejected
 

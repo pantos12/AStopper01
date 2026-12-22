@@ -81,7 +81,7 @@ const PROBE =
 // The framework name is matched only at the start of a word (so "klartext" is not a hit),
 // including the disguised spellings seen in the wild and the URL-encoded form.
 const TOOL_UA =
-  /\bart[e3]x|\ba4tex|\bartx[-_\/]|scopeweaver|antifox|pentest-recon|spa-api-recon|hexstrike|cyberstrike|pentagi|\bnorma\/\d/i;
+  /\bart[e3]x|\ba4tex|\bartx[-_\/]|scopeweaver|antifox|pentest-recon|spa-api-recon|reconprobe\/|hexstrike|cyberstrike|pentagi|\bnorma\/\d/i;
 // The agents' own working folder, which shows up in request paths and parameters when an agent
 // tries to read or include its task files through the target. No real site has it.
 const TOOL_PATH = /\/opt\/artex/i;
@@ -769,6 +769,21 @@ function writeMisses(env, visitor, method, status) {
   return size;
 }
 
+// A file left on a web server has a date; a page worked out on request has none. Decoys that
+// pose as files (.env, Git files, the dump, JSON) therefore carry a Last-Modified date, about
+// one to two and a half months old, worked out from the secret and the path: the same on every
+// request, different per file and per install. It moves on by 30 days once every 30 days, like
+// a file that is redeployed now and then. Decoys that pose as pages (sign-in, PHP info) get none.
+const PAGE_KINDS = new Set(['login', 'wplogin', 'phpinfo']);
+const DAY_MS = 86400000;
+
+async function fileDate(secret, path, now = Date.now()) {
+  const n = parseInt((await hmacHex(secret, 'mtime:' + path)).slice(0, 8), 16);
+  const period = Math.floor(now / (30 * DAY_MS)) - 1;
+  const ms = period * 30 * DAY_MS - (n % 15) * DAY_MS - (n % 86400) * 1000;
+  return new Date(ms).toUTCString();
+}
+
 // The answer for a decoy path, or null when the path is not a decoy. The bait in it belongs to
 // this visitor. `first` is false when the visitor is already flagged and asks again: the record
 // of who holds the bait is then written only if it is missing, so repeats cost no KV write.
@@ -783,10 +798,9 @@ async function decoy(env, path, visitor, first) {
   const repo = NO_BAIT.has(kind) && kind !== 'head' ? await fakeRepo(env.HONEY_SECRET) : null;
   const [body, type] = bait(kind, fresh, env.BAIT_USER || 'svc_deploy', repo,
     await siteFiller(env.HONEY_SECRET));
-  return {
-    honey,
-    response: new Response(body, { status: 200, headers: { 'content-type': type, 'cache-control': 'no-store' } }),
-  };
+  const headers = { 'content-type': type, 'cache-control': 'no-store' };
+  if (!PAGE_KINDS.has(kind)) headers['last-modified'] = await fileDate(env.HONEY_SECRET, path);
+  return { honey, response: new Response(body, { status: 200, headers }) };
 }
 
 // Decides what to do before the origin is contacted. Returns a Response to answer directly,

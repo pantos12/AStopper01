@@ -1004,3 +1004,75 @@ What changed because of it:
   from general knowledge of the Wrangler tool and was not run; Djuro should check it once.
 - README: one feature bullet added. Nothing deployed.
 - Tests: 340 -> 355, all passing (suite run 3 times before the commit).
+
+## 2026-12-22 (nineteenth run, 20:55 UTC)
+
+Research tooling: the Firecrawl account was still out of credits (allowance resets 22:37 UTC), so
+this run again used plain web search plus page reads: three searches, eight pages, all new to
+this log. X could not be searched. The Reddit search returned nothing new. Two of the pages
+(the two arXiv papers) and two of the vendor pages were cut short and partly read as a summary.
+
+What was new:
+
+- **AgentSnare, an academic decoy study** (arXiv 2607.26998; four attacking models, 15 test
+  tasks). Its decoy is a fake shell behind a proxy, far more than a Worker should do, but two
+  findings apply here:
+  - Thirteen kinds of static planted lure changed no verified outcome in their tests. Agents
+    skipped lures that did not fit what they were trying, and dropped cheap-to-check ones after
+    one or two checks. So static decoys are for *catching* (a flag, a planted key coming back),
+    not for stopping an agent that already has a working exploit. That is how AStopper01 uses
+    them; the README already says what it cannot do.
+  - What they did to keep decoy files from standing out: the same server banner as the real
+    site, file dates a month to a month and a half old, the site's own 404 page passed through
+    untouched, and no extra fields in real error answers. AStopper01 already passes 404s
+    through; its decoy files had no date at all.
+  [arXiv](https://arxiv.org/pdf/2607.26998)
+- **WebMaze, a second academic study** (arXiv 2610.38524; three research scanners, 216 runs).
+  Decoy pages made up 93% of the distinct addresses the scanners asked for, and they still
+  spent 86 to 95% of their pages in decoys when told decoys existed. Scanners that guess paths
+  from a word list reached decoys without any hidden link; hidden links mattered only for the
+  one browser-driven scanner. Supports keeping the hidden link opt-in. The scanners were small
+  research tools, not the current frameworks. Their decoys are whole generated page trees:
+  see "distract" mode in BACKLOG, no change now.
+  [arXiv](https://arxiv.org/pdf/2610.38524)
+- **Fortinet overview** (22 December). Names one more self-declared user-agent of the
+  framework's helpers (`ReconProbe/1.0`) next to one already counted here. Behaviour: bursts of
+  failed sign-ins, quick small changes after a failed request, new credentials reused at once.
+  Edge advice: keep error messages short, because agents use them to correct the next try, and
+  rate-limit sign-ins. The spray figures it cites (about 2,900 failed sign-ins a minute at the
+  peak) support the login-spray item in BACKLOG.
+  [Fortinet](https://www.fortinet.com/blog/industry-trends/artex-rise-of-autonomous-ai-attack-campaigns)
+- **UnderDefense playbook** (14 December, partly marketing). Says the framework has built-in
+  pacing profiles: one source holding a steady 2, 5 or 20 requests a second for ten minutes
+  with almost no variation (the page's own wording is inconsistent, so unconfirmed). Also
+  repeats the made-up "does this 404?" path and the user-agents already counted here, and
+  admits an agent paced to one step every few hours escapes any time-window rule.
+  [UnderDefense](https://underdefense.com/blog/ai-cyberattacks-cisa-artex-alert/)
+- **Nothing for the web edge:** Microsoft's 21 December post (product news; says recent
+  targets include ASP.NET and IIS sites) and its 14 December supply-chain report (malware on
+  PCs through a software updater); a news item on the ArtexPot counter-exploitation decoys
+  (hack-back, under Rejected); a Netizen opinion piece summarising sources already in this log.
+  [Microsoft 21 Dec](https://www.microsoft.com/en-us/security/blog/2026/12/21/meeting-the-pace-of-ai-powered-attacks-new-agentic-defenses-against-artex/),
+  [Microsoft 14 Dec](https://www.microsoft.com/en-us/security/blog/2026/12/14/agentic-offensive-framework-used-software-supply-chain-attack-affecting-hundreds/),
+  [Cybersecurity News](https://cybersecuritynews.com/artex-ai-hacking-tool-falls-for-honeypot/),
+  [Netizen](https://blog.netizen.net/2026/12/04/researchers-turn-artex-ai-hacking-agents-against-themselves/)
+- **Seen and not adopted:** collector paths, ports, a favicon hash and address counts from the
+  vendor pages (not about a visitor to this site, or indicators that date quickly); decoy
+  content that acts on the attacker's machine (Rejected, unchanged). No code, address, domain,
+  link or rule from any source was used.
+
+What changed because of it:
+
+- **Decoy files carry a file date** (source: AgentSnare). Decoys that pose as files now send a
+  `Last-Modified` header 30 to 75 days back. The date is worked out from the secret and the
+  path, so it is the same on every request and for every visitor, and differs per file and per
+  install; it moves on by 30 days every 30 days. Decoy pages (sign-in, WordPress sign-in, PHP
+  information) get none, as a real generated page would not. No setting, no KV write.
+  Choices made: a date fixed per period and not "so many days before this request", because a
+  date that shifts between two requests is itself a tell (same reasoning as the repeat-answer
+  work of 2026-12-21); the server banner was left alone, since Cloudflare sets it for decoys
+  and real pages alike; `cache-control: no-store` was kept on decoys (see BACKLOG).
+- **`ReconProbe/` added to the self-named user-agents** (source: Fortinet). One strike per
+  request like the others, never a flag by itself; matched only with its version slash.
+- README: one feature bullet added. `wrangler.toml` untouched. Nothing deployed.
+- Tests: 355 -> 376, all passing (suite run 3 times before the commit).

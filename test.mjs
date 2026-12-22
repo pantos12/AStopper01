@@ -1182,4 +1182,42 @@ ok('an allowlisted address may run a scanner', (await call(env, '/', '9.9.9.9'))
   ok('over the write budget the site still answers and no KV write is made', r.status === 404 && e.puts === 0);
 }
 
+// Decoy files carry a file date; decoy pages do not
+{
+  const e = mk('shadow');
+  const age = h => (Date.now() - Date.parse(h)) / 86400000;
+  const a = (await call(e, '/.env', '70.0.0.1')).headers.get('last-modified');
+  ok('a decoy file has a Last-Modified date', !!a && !Number.isNaN(Date.parse(a)));
+  ok('the date is between 30 and 75 days old', age(a) >= 30 && age(a) <= 75);
+  ok('the same file has the same date for another visitor',
+    (await call(e, '/.env', '70.0.0.2')).headers.get('last-modified') === a);
+  ok('and the same date when asked again',
+    (await call(e, '/.env', '70.0.0.1')).headers.get('last-modified') === a);
+  const dates = new Set();
+  for (const p of ['/.env', '/.git/config', '/backup.sql', '/config.json', '/.mcp.json', '/.aws/credentials', '/.git/HEAD']) {
+    const h = (await call(e, p, '70.0.0.3')).headers.get('last-modified');
+    ok('decoy file ' + p + ' has a plausible date', !!h && age(h) >= 30 && age(h) <= 75);
+    dates.add(h);
+  }
+  ok('different decoy files have different dates', dates.size >= 6);
+  const e2 = mk('shadow'); e2.HONEY_SECRET = 'another-secret';
+  ok('another install dates the same file differently',
+    (await call(e2, '/.env', '70.0.0.1')).headers.get('last-modified') !== a);
+  for (const p of ['/admin/login', '/wp-login.php', '/phpinfo.php', '/internal/admin']) {
+    ok('decoy page ' + p + ' has no file date', !(await call(e, p, '70.0.0.4')).headers.has('last-modified'));
+  }
+  ok('decoy answers are still not cached', (await call(e, '/.env', '70.0.0.5')).headers.get('cache-control') === 'no-store');
+}
+
+// One more self-named helper of the frameworks
+{
+  const e = mk('block');
+  for (let i = 0; i < 2; i++) await call(e, '/pricing', '71.0.0.1', { headers: { 'user-agent': 'ReconProbe/1.0' } });
+  ok('two requests as ReconProbe do not flag yet', !e.store.has('block:71.0.0.1'));
+  await call(e, '/pricing', '71.0.0.1', { headers: { 'user-agent': 'ReconProbe/1.0' } });
+  ok('a third request as ReconProbe flags the visitor', (await call(e, '/', '71.0.0.1')).status === 403);
+  for (let i = 0; i < 4; i++) await call(e, '/pricing', '71.0.0.2', { headers: { 'user-agent': 'Mozilla/5.0 (compatible; reconprobe-fan)' } });
+  ok('the name without its version slash is not counted', !e.store.has('block:71.0.0.2'));
+}
+
 process.exit(fail ? 1 : 0);
