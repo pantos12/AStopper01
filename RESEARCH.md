@@ -935,3 +935,72 @@ What changed because of it:
   private-use host; no new setting.
 - README: one bullet added. `wrangler.toml` untouched. Nothing deployed.
 - Tests: 323 -> 340, all passing (suite run 3 times before the commit).
+
+## 2026-12-22 (eighteenth run, 15:55 UTC)
+
+Research tooling: the Firecrawl account was out of credits again (allowance resets 22:37 UTC), so
+this run used plain web search plus page reads, six pages in all, and could not search X. Reddit
+searches returned nothing that is not already in this log. Only pages not yet in the log were read.
+
+What was new:
+
+- **Academic honeypot study against ARTEX** (arXiv 2611.07611, Soongsil University, November;
+  about half the paper was read in full, the rest as a summary). The one page this run with
+  request-level numbers:
+  - In one run the agent sent about 31,400 write requests in a little over two minutes to an
+    upload path that did not exist, every one answered 404, before it touched a decoy.
+  - The agent accepted planted secrets as real in 30 of 110 runs, and in 20 of those it had no
+    working exploit at all: the bait alone produced a false "success" in its report.
+  - What gave the decoys away: a decoy link whose parameter was named after the framework, a
+    fixed delay, container names with a shared prefix, and an endpoint that returned the same
+    secret for unrelated inputs. The authors' fix was neutral names that change per install.
+    AStopper01 already varies the delay and names nothing after a framework (checked).
+  - Their router combines several signals before acting (bait use, decoy hits, a run of 404s)
+    and still flagged a harmless crawler in about 1 run in 38; they advise giving the operator
+    a way to release a visitor flagged by mistake.
+  [arXiv](https://arxiv.org/pdf/2611.07611)
+- **Unit 42 on more than ten agent-run campaigns** (24 November; partly read as a summary).
+  Every one began with a web shell on a public web server, often PHP. Gap between commands
+  fell from about 24 seconds with a person at the keyboard to 1.4 seconds once the agent took
+  over. Passwords read from web-server configuration files were reused elsewhere at once. No
+  paths, headers or user-agents given. The addresses it lists were not added (brief: no
+  addresses from sources; and they date quickly).
+  [Unit 42](https://unit42.paloaltonetworks.com/autonomous-ai-agent-threat-campaigns/)
+- **SANS Internet Storm Center diary** (13 December). General advice only: correlate the
+  sequence of events (mapping, sign-in, privilege use) instead of trusting short-lived addresses
+  or fixed strings, and run honeypots apart from production. Agrees with the approach here.
+  [SANS ISC](https://isc.sans.edu/diary/33618)
+- **Amazon's decoy network, as reported by The Stack** (16 November). Decoys posing as AI model
+  endpoints were used by the agents as free model access, which exposed the agents' own task
+  data to Amazon. No request detail. Supports the planted AI-provider key already in the
+  decoys; nothing to add.
+  [The Stack](https://www.thestack.technology/amazon-spins-up-ai-honeypot-grabs-full-artex-powered-attack-chain/)
+- **ExtraHop lab study, second-hand summary** (16 November) is about activity inside a Windows
+  network, and a **CSO Online article** (21 July) covers the "context bomb" idea already under
+  Rejected in BACKLOG. Nothing for the web edge in either.
+  [Let's Data Science](https://letsdatascience.com/news/extrahop-maps-network-behaviors-of-artex-agentic-attack-fram-bd5e78dd),
+  [CSO Online](https://www.csoonline.com/article/4198524/context-bombing-heralds-a-new-ai-era-of-deceptive-defense.html)
+- **Seen and not adopted:** attacker addresses and links from the Unit 42 list; sending a
+  flagged visitor to a shadow copy of the site (needs a second origin; noted in BACKLOG);
+  text meant to make the attacker's model refuse (Rejected, unchanged). No code, address,
+  domain, link or rule from any source was used.
+
+What changed because of it:
+
+- **Writes to a path that is not there** (source: arXiv study; also the alphasec note from the
+  seventeenth run about write methods on a read-only route). 60 POST, PUT, PATCH or DELETE
+  requests from one visitor within a minute that are answered 404 or 405 count as one strike,
+  and the count starts again, so three such minutes flag the visitor. Neither the strike list
+  (named sensitive paths only) nor the path-guessing check (many different paths) saw this
+  before. Counted in memory, no KV write until the strike. New setting `WRITE_MISSES`
+  (default `"60"`, `"0"` off, under 10 treated as off).
+  Choices made: a strike, not an immediate flag, because a script calling a removed endpoint
+  once a second looks the same for one minute; 60 and not the 30,000 of the study, so a slow
+  agent is counted too; reads are not counted (a page with a missing image is ordinary); the
+  line added to `wrangler.toml` is a new `[vars]` entry only, route, KV id and secret untouched.
+- **README: how to lift a flag made by mistake** (source: the study's advice to give operators a
+  release path). A short section with the one command that deletes a visitor's record, and its
+  limit (a flag kept in memory cannot be deleted). No code change. The command was written
+  from general knowledge of the Wrangler tool and was not run; Djuro should check it once.
+- README: one feature bullet added. Nothing deployed.
+- Tests: 340 -> 355, all passing (suite run 3 times before the commit).

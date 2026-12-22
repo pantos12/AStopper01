@@ -74,6 +74,10 @@ One or two items are taken per automatic run, top first unless research says oth
 - [x] Decoy AI-tool settings files: `/.mcp.json`, `/.cursor/mcp.json` and `/.vscode/mcp.json`
       answer with a tool-server entry that carries the planted key (2026-12-22, seventeenth run;
       sources: alphasec, 16 addresses asked for 43 such paths; Reddit, 2026-12-21).
+- [x] Writes to a path that is not there: 60 POST, PUT, PATCH or DELETE requests in a minute
+      answered 404 or 405 are one strike per run (`WRITE_MISSES`); README section on lifting a
+      flag made by mistake (2026-12-22, eighteenth run; source: arXiv 2611.07611, one run sent
+      about 31,400 such writes in two minutes).
 
 ## Open
 
@@ -287,6 +291,24 @@ One or two items are taken per automatic run, top first unless research says oth
       address only). No change needed. (Source: alphasec.)
 - [ ] Research tooling, again: the Firecrawl account was out of credits on the seventeenth run
       too (third run in a row for X search). Same decision for Djuro as above.
+- [ ] Missed-writes follow-ups. Decisions for Djuro: keep it a strike (three minutes of
+      hammering before a flag) or flag at once above a much higher number, say 600 in a minute;
+      and check the Wrangler command in the new README section once against his installed
+      version. Not done: a count shared between Worker instances; the earlier "three or more
+      different write methods refused on one path" idea is only covered when the total reaches
+      60. (2026-12-22, eighteenth run.)
+- [ ] Release tool: lifting a flag is a manual KV delete. A signed "release" link in the alert
+      would be easier but adds a route that changes state; left as a decision for Djuro.
+      (Source: arXiv 2611.07611.)
+- [ ] One secret for unrelated inputs is a tell: the study's agent called an endpoint a mock
+      when it returned the same value whatever was sent. Here each decoy path has its own
+      shape and bait is per visitor, but the honey paths all answer with the same sign-in page.
+      Possible small item: vary the honey-path answer by path. (Source: arXiv 2611.07611.)
+- [ ] Shadow copy of the site for flagged visitors (the study routes them to an isolated copy).
+      Needs a second origin, so out of reach for a single Worker; belongs to the "distract"
+      mode decision above. (Source: arXiv 2611.07611.)
+- [ ] Research tooling, fourth run in a row: Firecrawl out of credits at 15:55 UTC, no X
+      search. Same decision for Djuro as above.
 
 ## Rejected
 

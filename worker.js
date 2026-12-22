@@ -739,6 +739,36 @@ function clientMix(env, visitor, ua) {
   return [...m.families].sort();
 }
 
+// ---- Writes to a path that is not there --------------------------------------------------------
+// An agent that has guessed an upload or API path keeps sending writes to it even though every
+// answer is "not found"; one lab run recorded tens of thousands within two minutes. The path-
+// guessing check above does not see this, because it is one path, not many. WRITE_MISSES
+// (default 60, "0" switches it off) is the number of POST, PUT, PATCH or DELETE requests one
+// visitor may send within a minute that are answered 404 or 405. Reaching it counts as ONE
+// strike and the count starts again, so a broken form or a script calling a removed endpoint
+// is not flagged by it, while hammering that goes on for minutes is.
+// Counted in this Worker instance's memory only, like the bursts above.
+const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const misses = new Map(); // visitor -> { start, count }
+
+// Returns the number of missed writes when this request completes a run, otherwise 0.
+function writeMisses(env, visitor, method, status) {
+  const size = parseInt(env.WRITE_MISSES || '60', 10);
+  if (!(size >= 10)) return 0; // off, or too low to be safe
+  if (!WRITE_METHODS.has(method) || (status !== 404 && status !== 405)) return 0;
+  const now = Date.now();
+  let m = misses.get(visitor);
+  if (!m || now - m.start >= 60000) {
+    m = { start: now, count: 0 };
+    misses.delete(visitor); // re-insert so the oldest entry is always first
+    misses.set(visitor, m);
+    if (misses.size > BURST_VISITORS) misses.delete(misses.keys().next().value);
+  }
+  if (++m.count < size) return 0;
+  misses.delete(visitor);
+  return size;
+}
+
 // The answer for a decoy path, or null when the path is not a decoy. The bait in it belongs to
 // this visitor. `first` is false when the visitor is already flagged and asks again: the record
 // of who holds the bait is then written only if it is missing, so repeats cost no KV write.
@@ -819,6 +849,7 @@ async function guard(req, env, ctx, visitor, ip, path) {
 //    URLs that point at a cloud metadata service, and trouble on the owner's sensitive routes.
 //    A burst of guessed paths flags at once, without strikes.
 //    A mix of client kinds from one address is one strike, at most once in ten minutes.
+//    A run of writes answered "not found" is one strike per run.
 async function countStrike(req, env, ctx, visitor, path, status) {
   const url = new URL(req.url);
   const target = decoded(url.pathname + url.search);
@@ -839,7 +870,8 @@ async function countStrike(req, env, ctx, visitor, path, status) {
     return;
   }
   const mix = clientMix(env, visitor, ua);
-  if (!namedTool && !probe && !spoof && !metadata && !refused && !retried && !mix) return;
+  const missed = writeMisses(env, visitor, req.method, status);
+  if (!namedTool && !probe && !spoof && !metadata && !refused && !retried && !mix && !missed) return;
   const k = 'strikes:' + visitor;
   const n = parseInt((await load(env, k)) || '0', 10) + 1;
   const limit = parseInt(env.STRIKE_LIMIT || '3', 10);
@@ -869,6 +901,7 @@ async function countStrike(req, env, ctx, visitor, path, status) {
       : refused ? 'strikes, the last one a refused request to a route marked sensitive'
       : retried ? 'strikes, the last one a changed retry after an error on a route marked sensitive'
       : mix ? `strikes, the last one ${mix.length} kinds of command-line client (${mix.join(', ')}) from one address within a minute`
+      : missed ? `strikes, the last one ${missed} writes within a minute to paths that are not there`
       : 'probes for sensitive paths';
     await flag(env, ctx, req, visitor, `${n} ${what}`, 'MEDIUM', block);
   } else {

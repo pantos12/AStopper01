@@ -20,6 +20,7 @@ A free, self-hosted tripwire for AI hacking agents (ARTEX, Cairn, HexStrike and 
 - Counts a URL that points at a cloud metadata service (plain or disguised address) as a strike: it is an attempt to make your site fetch its own cloud credentials.
 - Flags path guessing at machine speed: a visitor who asks for 50 different paths within a minute (`BURST_PATHS`) and gets a refusal or a 404 for at least four in five of them. No person browses like that, and it needs no decoy hit and no scanner-style path. Counted in memory, so it costs no KV write. `BURST_PATHS = "0"` switches it off.
 - Notices a mix of clients: one address that makes 20 requests within a minute as three or more kinds of command-line client (curl, a Python library, a Go client, a cloud SDK and so on) gets one strike, at most once in ten minutes. Never a flag by itself, because a build server or an office behind one address can look the same; browsers are not counted. Counted in memory. `CLIENT_MIX = "off"` switches it off.
+- Notices hammering on a path that is not there: 60 POST, PUT, PATCH or DELETE requests from one visitor within a minute that are answered 404 or 405 (`WRITE_MISSES`) count as one strike, and each further 60 as another. A broken form is not flagged by it; an agent that keeps writing to a guessed upload or API path for minutes is.
 - Slows flagged visitors down and sends an alert to a Slack or Teams webhook. The delay is `TARPIT_MS`, a quarter shorter or longer at random, so it cannot be recognised by its length.
 - Logs every event as one JSON line that starts with `app`, `event` (`flag`, `summary`, `budget` or `error`) and `time`, so a log tool needs one filter.
 - Sends a daily summary shortly after midnight UTC to the log and the alert webhook: how many visitors were flagged the day before, by severity and kind, with the top networks and countries. No visitor address is in it. It costs one more KV write per flag; `DAILY_SUMMARY = "off"` stops it. The time is the `crons` line in `wrangler.toml`.
@@ -42,6 +43,16 @@ A free, self-hosted tripwire for AI hacking agents (ARTEX, Cairn, HexStrike and 
 - Follow an attacker who changes network, user-agent or client between requests (for example through home-connection proxies or a scripted browser): the fingerprint then changes too. Planted keys and passwords still follow them.
 - Count a path-guessing burst that Cloudflare spreads over several Worker instances, or one that stays slower than `BURST_PATHS` paths a minute: that count is per instance and in memory. A link checker or a crawler that asks for many pages that no longer exist looks the same; put yours in `ALLOW_IPS`.
 - Share flags between Worker instances while over the write budget: memory is per instance and is lost on restart, and the write counters are per instance too, so the cap is approximate.
+
+## If someone is flagged by mistake
+
+A flag ends by itself after `BLOCK_SECONDS` (24 times longer for planted-key use). To lift one sooner, delete the visitor's record; the flag alert and the log line name the visitor (an address, or for IPv6 the first half followed by `::/64`):
+
+```
+npx wrangler kv key delete "block:203.0.113.7" --binding GUARD --remote
+```
+
+Then add the address to `ALLOW_IPS` if it is one of your own tools. Allow up to a minute for KV to sync. A flag that was kept in memory because the write budget was used up cannot be deleted this way; it ends with its timer or when the Worker instance restarts.
 
 ## Deploy
 

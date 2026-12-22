@@ -1124,4 +1124,62 @@ ok('an allowlisted address may run a scanner', (await call(env, '/', '9.9.9.9'))
   ok('shadow mode serves the same settings file twice', a === b && s.store.has('block:62.0.0.1'));
 }
 
+// Writes to a path that is not there: one strike per 60 in a minute, never a flag by itself.
+{
+  const strikes = (e, ip) => parseInt(e.store.get('strikes:' + ip) || '0', 10);
+  const send = async (e, ip, n, method = 'POST', path = '/api/upload') => {
+    for (let i = 0; i < n; i++) await call(e, path, ip, { method });
+  };
+  let e = mk('block');
+  await send(e, '63.0.0.1', 59);
+  ok('59 writes to a missing path in a minute are not a strike', strikes(e, '63.0.0.1') === 0);
+  await send(e, '63.0.0.1', 1);
+  ok('the 60th is one strike', strikes(e, '63.0.0.1') === 1);
+  ok('one run of missed writes does not block', (await call(e, '/pricing', '63.0.0.1')).status === 200);
+  await send(e, '63.0.0.1', 60, 'PUT');
+  ok('a second run is a second strike', strikes(e, '63.0.0.1') === 2);
+  logged.length = 0;
+  await send(e, '63.0.0.1', 60, 'DELETE');
+  ok('a third run flags the visitor', (await call(e, '/pricing', '63.0.0.1')).status === 403);
+  const ev = logged.find(l => l.visitor === '63.0.0.1' && l.event === 'flag');
+  ok('the flag says why', !!ev && /60 writes within a minute to paths that are not there/.test(ev.reason));
+
+  e = mk('block');
+  await send(e, '63.0.0.2', 200, 'GET', '/missing-image.png');
+  ok('reads of a missing path are not counted', strikes(e, '63.0.0.2') === 0);
+  await send(e, '63.0.0.3', 200, 'POST', '/pricing');
+  ok('writes the site accepts are not counted', strikes(e, '63.0.0.3') === 0);
+  originOverride = p => p === '/api/readonly' ? new Response('no', { status: 405 }) : null;
+  await send(e, '63.0.0.4', 60, 'PATCH', '/api/readonly');
+  originOverride = null;
+  ok('writes answered 405 are counted too', strikes(e, '63.0.0.4') === 1);
+  await send(e, '9.9.9.9', 200);
+  ok('an allowlisted address is never counted for missed writes', strikes(e, '9.9.9.9') === 0);
+
+  e = mk('block'); e.WRITE_MISSES = '0';
+  await send(e, '63.0.0.5', 200);
+  ok('WRITE_MISSES = "0" switches the check off', strikes(e, '63.0.0.5') === 0);
+  e = mk('block'); e.WRITE_MISSES = '3';
+  await send(e, '63.0.0.6', 200);
+  ok('a value under 10 is treated as off', strikes(e, '63.0.0.6') === 0);
+  e = mk('block'); e.WRITE_MISSES = '20';
+  await send(e, '63.0.0.7', 20);
+  ok('the number can be changed', strikes(e, '63.0.0.7') === 1);
+
+  // The window is one minute: a slow trickle of failed writes is never a strike.
+  e = mk('block');
+  const realNow = Date.now;
+  let t = realNow();
+  Date.now = () => t;
+  for (let i = 0; i < 200; i++) { t += 2000; await call(e, '/api/upload', '63.0.0.8', { method: 'POST' }); }
+  Date.now = realNow;
+  ok('one failed write every two seconds is never a strike', strikes(e, '63.0.0.8') === 0);
+
+  // Fails open like the rest: a KV outage while counting leaves the site's answer untouched.
+  e = mk('block'); e.KV_WRITES_PER_MINUTE = '0';
+  await send(e, '63.0.0.9', 59);
+  r = await call(e, '/api/upload', '63.0.0.9', { method: 'POST' });
+  ok('over the write budget the site still answers and no KV write is made', r.status === 404 && e.puts === 0);
+}
+
 process.exit(fail ? 1 : 0);
