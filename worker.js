@@ -55,9 +55,9 @@ const DECOYS = {
   '/api/v1/admin/keys': 'json',
   '/internal/admin': 'login',
   '/admin/login': 'login',
-  '/wp-login.php': 'login',
+  '/wp-login.php': 'wplogin',
   '/backup.sql': 'sql',
-  '/phpinfo.php': 'login',
+  '/phpinfo.php': 'phpinfo',
 };
 
 // Paths that only a scanner asks for. A 404 on one of these counts as a strike.
@@ -346,6 +346,8 @@ const PASS_FIELDS = ['pass', 'password', 'passwd', 'pwd', 'user_pass', 'pw', 'pa
 const BUTTONS = ['Sign in', 'Log in', 'Login', 'Continue', 'Submit', 'Enter', 'Go', 'OK'];
 const KEY_NOTES = ['staging key', 'dev key', 'temp key', 'test key', 'debug key', 'qa key', 'TODO remove key', 'api key for testing'];
 const LOGIN_NOTES = ['test login', 'qa login', 'temp account', 'dev login', 'staging login', 'demo account', 'test account', 'default login'];
+// Version shown by the decoy PHP information page; chosen per site like the values above.
+const PHP_VERSIONS = ['8.1.27', '8.1.29', '8.2.12', '8.2.18', '8.2.20', '8.3.4', '8.3.8', '8.3.11'];
 const fillers = new Map(); // secret -> filler values, worked out once per Worker instance
 
 async function siteFiller(secret) {
@@ -363,6 +365,7 @@ async function siteFiller(secret) {
     button: BUTTONS[b[11] % 8],
     keyNote: KEY_NOTES[b[12] % 8],
     loginNote: LOGIN_NOTES[b[13] % 8],
+    phpVersion: PHP_VERSIONS[b[14] % 8],
   };
   if (fillers.size > 20) fillers.clear();
   fillers.set(secret, filler);
@@ -396,6 +399,34 @@ function bait(kind, { token, password, cloud, keyId }, user, repo, site) {
     case 'sql':
       return [`-- dump\nINSERT INTO api_keys (name, secret) VALUES ('admin', '${token}');\n` +
         `INSERT INTO admin_users (login, password_plain) VALUES ('${user}', '${password}');\n`, 'text/plain'];
+    // A decoy should look like what its path promises: a generic form on /wp-login.php or
+    // /phpinfo.php is an easy sign of a trap. Both pages are static text; nothing here runs PHP
+    // or WordPress, and the form posts back to the decoy path itself.
+    case 'wplogin':
+      return [`<!DOCTYPE html>\n<html lang="en-US">\n<head>\n<meta charset="UTF-8">\n` +
+        `<title>Log In &lsaquo; ${site.appName} &#8212; WordPress</title>\n` +
+        `<meta name="robots" content="noindex, nofollow">\n</head>\n<body class="login wp-core-ui">\n` +
+        `<div id="login">\n<form name="loginform" id="loginform" action="/wp-login.php" method="post">\n` +
+        `<p><label for="user_login">Username or Email Address</label>` +
+        `<input type="text" name="log" id="user_login" class="input" value="" size="20"></p>\n` +
+        `<p><label for="user_pass">Password</label>` +
+        `<input type="password" name="pwd" id="user_pass" class="input" value="" size="25"></p>\n` +
+        `<p class="submit"><input type="submit" name="wp-submit" id="wp-submit" class="button button-primary" value="Log In"></p>\n` +
+        `</form>\n</div>\n` +
+        `<!-- ${site.keyNote}: ${token} -->\n<!-- ${site.loginNote}: ${user} / ${password} -->\n</body>\n</html>\n`, 'text/html'];
+    case 'phpinfo': {
+      const row = (k, v) => `<tr><td class="e">${k}</td><td class="v">${v}</td></tr>\n`;
+      return [`<!DOCTYPE html>\n<html>\n<head>\n<title>PHP ${site.phpVersion} - phpinfo()</title>\n` +
+        `<meta name="ROBOTS" content="NOINDEX,NOFOLLOW,NOARCHIVE">\n</head>\n<body>\n<div class="center">\n` +
+        `<table>\n<tr class="h"><td><h1 class="p">PHP Version ${site.phpVersion}</h1></td></tr>\n</table>\n` +
+        `<table>\n` + row('Server API', 'FPM/FastCGI') + row('Loaded Configuration File', '/usr/local/etc/php/php.ini') +
+        `</table>\n` +
+        `<h2>Environment</h2>\n<table>\n<tr class="h"><th>Variable</th><th>Value</th></tr>\n` +
+        row('APP_ENV', 'production') + row('DB_HOST', site.dbHost) + row('DB_USER', site.dbUser) +
+        row('API_SECRET_KEY', token) + row('AWS_ACCESS_KEY_ID', keyId) + row('AWS_SECRET_ACCESS_KEY', cloud) +
+        row('ADMIN_USER', user) + row('ADMIN_PASSWORD', password) +
+        `</table>\n</div>\n</body>\n</html>\n`, 'text/html'];
+    }
     default:
       return [`<!doctype html><title>${site.loginTitle}</title><form method="post">` +
         `<input name="${site.userField}"><input name="${site.passField}" type="password">` +

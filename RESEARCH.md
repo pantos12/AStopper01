@@ -755,3 +755,56 @@ What changed because of it:
   by this and still meets the decoys and path signals.
 - README: one bullet added. `wrangler.toml` untouched. Nothing deployed.
 - Tests: 249 -> 286, all passing (suite run 3 times before the commit).
+
+## 2026-12-22 (fifteenth run, 00:55 UTC)
+
+What was new since the fourteenth entry (four hours earlier; 8 lookups, no page read in full:
+the one Reddit thread could not be opened by the reader). No `intel/inbox.md` exists.
+
+- **X, 21 December: a critic on a vendor's decoy product.** Two points worth keeping. Decoys
+  that are obviously fake (an old vulnerable WordPress on an "intranet" host, thin demo data)
+  are recognised by an agent in seconds. And that product reportedly serves reverse-shell
+  commands from a sign-in host, where real users could run into them: the post calls this
+  hack-back and unsafe. It also asks what happens when someone floods a decoy with fake
+  activity. Single post, one person's view, product not checked.
+  [X](https://x.com/0x90sec/status/2135153078340874749)
+- **X, 21 December: the framework's task number as a mark.** A widely shared post says five
+  teams found the letter i followed by a number, the agent's own task number, reused in
+  folders, account names, sign-up e-mail addresses and a command, and suggests alert-only
+  matching first. The five user-agents it lists are all already counted (checked against
+  `TOOL_UA`). The write-up behind the post could not be found by search. Not adopted; see
+  BACKLOG. [X](https://x.com/LandscapeThreat/status/2134950787482537989)
+- **X, same day, no use here:** queries for finding the attackers' own consoles on scan
+  services (page titles, a port), a lookup site for published attacker addresses with free
+  detection packs, a vendor saying its decoys caught a test run, and a post repeating the
+  "canary that talks the agent out of it" idea (already in Rejected). Nothing opened or copied.
+  [X](https://x.com/TheM3gatr0n/status/2134983898824331626),
+  [X](https://x.com/DailyDarkWeb/status/2135053194426278397)
+- **Reddit, r/cybersecurity: "Is a WAF still enough when the attacker is an AI agent?"** New
+  thread, search snippet only: commenters describe products that use tripwires or honeypots to
+  spot bots and then answer with bloated fake pages. Same family as the "distract" idea in
+  BACKLOG; nothing new.
+  [Reddit](https://www.reddit.com/r/cybersecurity/comments/1yq7m27/is_a_waf_still_enough_when_the_attacker_is_an_ai/)
+- **Web, past day:** a round-up of the canary and deception guidance already noted on the
+  eleventh run, and a post about a campaign by a fork against several hundred organisations
+  (snippet only, source report not found). No new vendor or government report.
+- **Seen and not adopted:** the task-number pattern, scan-service queries, hashes, the lookup
+  site and the detection packs. No code, address, domain, link or rule from any source was used.
+
+What changed because of it:
+
+- **Decoys shaped like their path** (sources: the critic's point that poor decoys are spotted
+  at once; Huntback's report, twelfth run, that a fork matches default pages). `/wp-login.php`
+  now answers with a WordPress-style sign-in form (WordPress field names, title with the
+  per-site application name) and `/phpinfo.php` with a PHP information page whose environment
+  table holds the planted key, the cloud key pair and the bait login. Both used to return the
+  generic sign-in form. The PHP version is chosen from the secret out of eight, so installs
+  differ. Bait, flagging, repeat answers and shadow-mode behaviour are unchanged.
+  Choices made: markup written from general knowledge of what those pages look like, kept
+  short; static text only, no script, image, stylesheet or outside address (a test checks
+  this); the WordPress form posts back to the decoy path; no new setting; the WordPress page
+  still carries its bait in two HTML comments. Open question in BACKLOG: on a site that is
+  plainly not PHP these two decoys may themselves look out of place.
+- BACKLOG: the hack-back note in Rejected now also covers decoys carrying anything runnable.
+- README: one bullet added. `wrangler.toml` untouched. Nothing deployed.
+- Tests: 286 -> 309, all passing (suite run 3 times before the commit).

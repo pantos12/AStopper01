@@ -953,4 +953,65 @@ env = mk('block');
 for (let i = 0; i < 4; i++) await call(env, '/pricing', '9.9.9.9', { headers: { 'user-agent': 'gobuster/3.6' } });
 ok('an allowlisted address may run a scanner', (await call(env, '/', '9.9.9.9')).status === 200 && !env.store.has('block:9.9.9.9'));
 
+// Decoys shaped like their path: WordPress sign-in and PHP information page
+{
+  const get = async (secret, ip, path) => {
+    const e = mk('shadow'); e.HONEY_SECRET = secret;
+    return (await call(e, path, ip)).text();
+  };
+  env = mk('block');
+  r = await call(env, '/wp-login.php', '51.0.0.1');
+  const wp = await r.text();
+  ok('WordPress decoy answers 200 as a web page', r.status === 200 && r.headers.get('content-type') === 'text/html');
+  ok('WordPress decoy has the WordPress title and form', /<title>Log In &lsaquo; [a-z]+ &#8212; WordPress<\/title>/.test(wp) &&
+    wp.includes('id="loginform"') && wp.includes('action="/wp-login.php"'));
+  ok('WordPress decoy uses the WordPress field names', wp.includes('name="log"') && wp.includes('name="pwd"') && wp.includes('name="wp-submit"'));
+  const wpKey = /dg_live_[a-f0-9]{32}/.exec(wp)?.[0];
+  const wpPass = /svc_deploy \/ ([a-f0-9]{20})/.exec(wp)?.[1];
+  ok('WordPress decoy carries a planted key and a bait login', !!wpKey && !!wpPass);
+  ok('WordPress decoy flags the visitor', (await call(env, '/pricing', '51.0.0.1')).status === 403);
+  r = await call(env, '/pricing', '51.0.0.2', { headers: { 'x-api-key': wpKey } });
+  ok('key from the WordPress decoy is caught from a new address', r.status === 403 &&
+    JSON.parse(env.store.get('block:51.0.0.2')).reason.includes('51.0.0.1'));
+  r = await call(env, '/wp-login.php', '51.0.0.3', { method: 'POST', body: 'log=svc_deploy&pwd=' + wpPass, headers: { 'content-length': String(19 + wpPass.length) } });
+  ok('bait login from the WordPress decoy is caught from a new address', r.status === 403 && env.store.has('block:51.0.0.3'));
+
+  env = mk('block');
+  r = await call(env, '/phpinfo.php', '52.0.0.1');
+  const info = await r.text();
+  ok('PHP information decoy answers 200 as a web page', r.status === 200 && r.headers.get('content-type') === 'text/html');
+  ok('PHP information decoy has the PHP title and heading', /<title>PHP (8\.\d\.\d+) - phpinfo\(\)<\/title>/.test(info) &&
+    info.includes(`<h1 class="p">PHP Version ${/<title>PHP (8\.\d\.\d+)/.exec(info)[1]}</h1>`));
+  ok('PHP information decoy is not a sign-in form', !info.includes('<form') && !info.includes('type="password"'));
+  const cell = name => new RegExp(`<td class="e">${name}</td><td class="v">([^<]+)</td>`).exec(info)?.[1];
+  ok('PHP information decoy lists environment variables with bait', /^dg_live_[a-f0-9]{32}$/.test(cell('API_SECRET_KEY') || '') &&
+    /^AKIA[A-Z2-7]{16}$/.test(cell('AWS_ACCESS_KEY_ID') || '') && /^[A-Za-z0-9]{40}$/.test(cell('AWS_SECRET_ACCESS_KEY') || '') &&
+    cell('ADMIN_USER') === 'svc_deploy' && /^[a-f0-9]{20}$/.test(cell('ADMIN_PASSWORD') || ''));
+  ok('PHP information decoy flags the visitor', (await call(env, '/pricing', '52.0.0.1')).status === 403);
+  r = await call(env, '/pricing', '52.0.0.2', { headers: { authorization: 'Bearer ' + cell('AWS_SECRET_ACCESS_KEY') } });
+  ok('cloud secret from the PHP information decoy is caught from a new address', r.status === 403 &&
+    JSON.parse(env.store.get('block:52.0.0.2')).reason.includes('52.0.0.1'));
+  r = await call(env, '/pricing', '52.0.0.3', { headers: { 'x-api-key': cell('API_SECRET_KEY') } });
+  ok('key from the PHP information decoy is caught from a new address', r.status === 403);
+
+  for (const p of ['/wp-login.php', '/phpinfo.php']) {
+    const one = await get('site-a-secret', '53.0.0.1', p);
+    ok(`${p} decoy answers the same way twice`, one === await get('site-a-secret', '53.0.0.1', p));
+    ok(`${p} decoy gives each visitor different bait`, one !== await get('site-a-secret', '53.0.0.2', p));
+    env = mk('shadow');
+    await call(env, p, '53.0.0.4');
+    ok(`${p} decoy keeps answering a flagged visitor in shadow mode`, (await call(env, p, '53.0.0.4')).status === 200);
+  }
+  const versions = new Set(), titles = new Set();
+  for (let i = 0; i < 24; i++) {
+    versions.add(/PHP Version ([\d.]+)/.exec(await get('site-secret-' + i, '54.0.0.1', '/phpinfo.php'))[1]);
+    titles.add(/<title>([^<]+)/.exec(await get('site-secret-' + i, '54.0.0.1', '/wp-login.php'))[1]);
+  }
+  ok('PHP version and WordPress site name differ between sites', versions.size >= 4 && titles.size >= 4);
+  const generic = await get('site-a-secret', '55.0.0.1', '/admin/login');
+  ok('other sign-in decoys keep the plain form', /^<!doctype html><title>[A-Za-z ]+<\/title><form method="post">/.test(generic) && !generic.includes('WordPress'));
+  const hay = (await get('site-a-secret', '55.0.0.2', '/wp-login.php')) + (await get('site-a-secret', '55.0.0.2', '/phpinfo.php'));
+  ok('new decoys link to no outside address and run no script', !/https?:\/\//.test(hay) && !/<script|<img|<link|<iframe/i.test(hay));
+}
+
 process.exit(fail ? 1 : 0);

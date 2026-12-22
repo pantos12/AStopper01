@@ -60,13 +60,19 @@ One or two items are taken per automatic run, top first unless research says oth
 - [x] Classic scanners that name themselves in the user-agent (sqlmap, Nikto, Nuclei, ffuf,
       gobuster and others) count as a strike, like a framework name (2026-12-21, fourteenth
       run; source: Microsoft on CyberStrikeAI).
+- [x] Decoys shaped like their path: `/wp-login.php` answers with a WordPress-style sign-in form,
+      `/phpinfo.php` with a PHP information page that lists the bait as environment variables;
+      PHP version chosen from the secret (2026-12-22, fifteenth run; sources: Huntback, an X post
+      on how fast agents spot poor decoys).
 
 ## Open
 
 - [ ] Optional push of flagged addresses into a Cloudflare WAF IP list so blocking happens at the
       edge without the Worker.
 - [ ] Configurable decoy set per stack (WordPress, Laravel, Node, Django). (Randomised filler
-      values were done on 2026-12-19; see Done.)
+      values were done on 2026-12-19, WordPress- and PHP-shaped pages on 2026-12-22; see Done.
+      Left: a setting to switch off decoys that do not fit the site, and Laravel, Node and
+      Django shaped ones.)
 - [ ] Add an MIT LICENSE only if Djuro has asked for it in intel/inbox.md. (Not asked as of 2026-12-18;
       no intel/inbox.md exists.)
 
@@ -192,9 +198,6 @@ One or two items are taken per automatic run, top first unless research says oth
       and two make it leave. For a site owner that is a good outcome, so being recognised as a
       decoy is not a failure here; being unrecognised matters only for catching bait use later.
       No change needed. (Source: Huntback.)
-- [ ] Decoys that still do not fit their path: `/wp-login.php` and `/phpinfo.php` answer with
-      the generic sign-in form, not something shaped like WordPress or PHP. Belongs to the open
-      "decoy set per stack" item. (Source: Huntback, default pages are matched.)
 - [ ] Sign-up abuse: agents register accounts with throwaway e-mail addresses and reuse
       credentials from demo tenants. Out of the Worker's reach unless the owner names a sign-up
       route; a README note at most. (Source: Okta, 2026-12-21.)
@@ -221,6 +224,23 @@ One or two items are taken per automatic run, top first unless research says oth
       HexStrike derivative). Not added to the name list: no report says what they send, and
       "hounded" is an ordinary word. Add only when a source gives the string. (Sources:
       Microsoft; a rule repository's summary in search results, 2026-12-21.)
+- [ ] Shaped-decoy follow-ups. Decisions for Djuro: a site that is plainly not PHP now offers
+      a WordPress sign-in and a PHP information page, which a careful agent can read as a trap
+      (the fork in the Huntback report turns read-only on one such sign, which still protects
+      the site); a `DECOY_STACK` setting would let him drop the ones that do not fit. Not done:
+      the WordPress page carries the bait in two HTML comments, which a real one never has; the
+      pages have no styling. (2026-12-22.)
+- [ ] Task-number mark: one widely shared X post says five teams found the framework's own task
+      number (the letter i and three or more digits) reused in folder names, account names,
+      sign-up e-mail addresses and a command. Not adopted: single second-hand source, the
+      write-up behind it could not be found, and "i" plus digits in a URL or form is far too
+      common on ordinary sites to count as a strike. The author also says alert-only first. If a
+      vendor report confirms it, it could become a log-only note on sign-up routes listed in
+      `SENSITIVE_PATHS`. (Source: X, 2026-12-21.)
+- [ ] Decoy abuse: a critic points out that a decoy can be fed fake activity to bury real alerts
+      or use up its storage. Here the write budget and the in-memory fallback cover storage;
+      alerts are not rate-limited per minute. Possible small item: cap webhook alerts per minute
+      and fold the rest into the daily summary. (Source: X, 2026-12-21.)
 
 ## Rejected
 
@@ -231,3 +251,6 @@ One or two items are taken per automatic run, top first unless research says oth
   artex-killa, "context bombs"). It works by sending instructions to the attacker's agent, which
   is acting on the attacker's side; the brief for these runs rules that out. Listed here so
   Djuro can overrule it: it is passive text, not code, and two vendors report strong results.
+- Decoys that carry anything a visitor could run (one vendor's decoy product is criticised on X
+  for serving reverse-shell commands on a sign-in host where real users could meet them). Same
+  reason as above, plus the risk to ordinary visitors. AStopper01 decoys stay static text.
