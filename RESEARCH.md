@@ -808,3 +808,60 @@ What changed because of it:
 - BACKLOG: the hack-back note in Rejected now also covers decoys carrying anything runnable.
 - README: one bullet added. `wrangler.toml` untouched. Nothing deployed.
 - Tests: 286 -> 309, all passing (suite run 3 times before the commit).
+
+## 2026-12-22 (sixteenth run, 05:55 UTC)
+
+What was new since the fifteenth entry (five hours earlier). No `intel/inbox.md` exists.
+**The Firecrawl account was out of credits** (its daily allowance resets about 22:37 UTC), so
+this run used plain web search instead: 4 searches (one refused by the search service, the Reddit
+one) and 3 pages read in full. No X search and no Reddit search were possible. Nothing published
+in the last five hours turned up; the three pages below are older ones this log had not covered.
+
+- **Cloud Security Alliance note on framework fingerprints** (27 November, read in full; it
+  sums up vendor reports that were not opened). Useful here:
+  - The hunt that lasts longest at a web edge pairs speed with variety: one address making 20
+    or more requests in a minute as three or more kinds of client (a cloud SDK, a Python
+    library, curl, the framework's own client). Meant as a hunt, not a block rule.
+  - Bursts of a few seconds followed by pauses come partly from the model thinking, so they
+    are harder to hide than names; build systems and permitted automation look similar.
+  - Default user-agents and self-chosen labels change from release to release. The task
+    number (the letter i plus digits) marks an installation, not an operator, and must never
+    be matched alone: short forms collide with everyday strings. All user-agents the note
+    lists are already counted (checked against `TOOL_UA`).
+  - Advice: join a weak sign to a firm one before acting; key rate limits to accounts and
+    sessions, not addresses; say little in error answers; use bait and decoys; put a review
+    date on fixed-string rules.
+  [CSA](https://labs.cloudsecurityalliance.org/research/csa-research-note-agentic-framework-fingerprints-detection-2/)
+- **Vectra, two posts** (4 December, read in full). Mostly about sign-in and cloud logs, not
+  web requests. Relevant: today's frameworks are not quiet (bursts, retries after errors, trial
+  and error), which may not last; name lists go stale in days; blocking an address alone fails
+  because agents come back through home-broadband proxies; bait, decoy accounts and slowing
+  down are on its checklist without detail. No thresholds a Worker could use.
+  [Vectra](https://www.vectra.ai/blog/defending-against-artex-and-agentic-attack-frameworks),
+  [Vectra](https://www.vectra.ai/blog/three-rules-for-stopping-artex-and-other-agentic-offensive-frameworks)
+- **A timeline paper on arXiv** (read through a stored copy, partly as a machine summary, so
+  second-hand; no date found). Agents leave about a second and a half between commands where
+  people leave about 24 seconds. Telling an agent to look for traps raised its hit rate from
+  about one in five to nearly all in one test bed, so decoys must expect to be recognised.
+  Nothing about which paths are asked for first.
+  [arXiv](https://arxiv.org/abs/2612.11607)
+- **Seen and not adopted:** the user-agent strings, task-number formats and account names in
+  the CSA note (nothing added to the name lists), outside callback hosts, published address
+  lists. No code, address, domain, link or rule from any source was used.
+
+What changed because of it:
+
+- **Client-mix signal** (sources: the Elastic hunt as described by CSA; in BACKLOG since the
+  first run). Per visitor, in memory: 20 requests within a minute that show three or more
+  kinds of command-line client count as one strike. The flag text, when other strikes bring
+  the visitor to the limit, lists the kinds seen.
+  Choices made: one strike only and at most once in ten minutes per visitor, so it can never
+  flag by itself (the published rule is a hunt, and a build server or an office behind one
+  address looks the same); browsers, unknown clients and a missing user-agent are not counted
+  as a kind; a self-named attack tool or scanner counts as one kind; the ten family patterns
+  (curl, Wget, Python, Go, Node, Java, Ruby, PHP, PowerShell, cloud SDKs) are well-known
+  default user-agents written from general knowledge, not copied from a page; new setting
+  `CLIENT_MIX` (default "on", "off" switches it off); no KV read or write for the counting.
+- README: one bullet added. `wrangler.toml`: one new line under `[vars]` (`CLIENT_MIX`);
+  route, KV id and secrets untouched. Nothing deployed.
+- Tests: 309 -> 323, all passing (suite run 3 times before the commit).

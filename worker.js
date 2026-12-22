@@ -32,6 +32,8 @@
 //  13. Answers the same way twice. A visitor who asks for a decoy again gets the same file with
 //      the same fake keys, in shadow mode too, because a file that changes or disappears between
 //      two requests is how an attack tool tells a trap from a real mistake.
+//  14. Notices one address that speaks as three or more kinds of command-line client (curl, a
+//      Python library, a cloud SDK and so on) within a minute. One strike, never a flag by itself.
 //
 // Bindings: GUARD (KV namespace). Secret: HONEY_SECRET. Vars: see wrangler.toml.
 
@@ -670,6 +672,57 @@ function guessingBurst(env, visitor, path, status) {
   return found.missed * 5 >= found.paths * 4 ? found : null;
 }
 
+// ---- Client mix --------------------------------------------------------------------------------
+// An agent drives several tools at once, so one address shows up as curl, a Python library, a Go
+// client and a cloud SDK within the same minute. Published hunts look for 20 or more requests
+// from one address in a minute spread over three or more such client families. Here that counts
+// as ONE strike, at most once in ten minutes per visitor, so it can never flag anyone by itself:
+// a build server or an office behind one address can look the same. Browsers are not counted as
+// a family, and neither is a missing user-agent. CLIENT_MIX = "off" switches it off.
+// Counted in this Worker instance's memory only, like the bursts above.
+const CLIENT_FAMILIES = [
+  ['cloud-sdk', /aws-sdk|aws-cli|\bboto(3|core)?\/|azsdk|azure-sdk|google-api|gcloud/i],
+  ['curl', /^curl\/|\blibcurl\b/i],
+  ['wget', /^wget\//i],
+  ['python', /python-requests|python-urllib|python-httpx|aiohttp|^python\//i],
+  ['go', /go-http-client|^go-resty/i],
+  ['node', /node-fetch|^axios\/|undici|^got \(|^node\b/i],
+  ['java', /^java\/|okhttp|apache-httpclient/i],
+  ['ruby', /^ruby\b|faraday|typhoeus/i],
+  ['php', /guzzlehttp|^php\//i],
+  ['powershell', /powershell/i],
+];
+const MIX_REQUESTS = 20;
+const MIX_FAMILIES = 3;
+const mixes = new Map(); // visitor -> { start, requests, families: Set of names }
+
+function clientFamily(ua) {
+  if (TOOL_UA.test(ua) || SCANNER_UA.test(ua)) return 'attack-tool';
+  for (const [name, re] of CLIENT_FAMILIES) if (re.test(ua)) return name;
+  return null; // browsers, unknown clients and requests without a user-agent
+}
+
+// Returns the list of client families when this request completes a mix, otherwise null.
+function clientMix(env, visitor, ua) {
+  if ((env.CLIENT_MIX || 'on').toLowerCase() === 'off') return null;
+  const now = Date.now();
+  let m = mixes.get(visitor);
+  if (!m || now - m.start >= 60000) {
+    m = { start: now, requests: 0, families: new Set() };
+    mixes.delete(visitor); // re-insert so the oldest entry is always first
+    mixes.set(visitor, m);
+    if (mixes.size > BURST_VISITORS) mixes.delete(mixes.keys().next().value);
+  }
+  m.requests++;
+  const family = clientFamily(ua);
+  if (family) m.families.add(family);
+  if (m.requests < MIX_REQUESTS || m.families.size < MIX_FAMILIES) return null;
+  mixes.delete(visitor);
+  if (memoryGet('mixed:' + visitor)) return null; // already counted in the last ten minutes
+  memoryPut('mixed:' + visitor, '1', 600);
+  return [...m.families].sort();
+}
+
 // The answer for a decoy path, or null when the path is not a decoy. The bait in it belongs to
 // this visitor. `first` is false when the visitor is already flagged and asks again: the record
 // of who holds the bait is then written only if it is missing, so repeats cost no KV write.
@@ -749,6 +802,7 @@ async function guard(req, env, ctx, visitor, ip, path) {
 // 4. Count scanner-style misses, self-named attack tools, localhost claims on refused requests,
 //    URLs that point at a cloud metadata service, and trouble on the owner's sensitive routes.
 //    A burst of guessed paths flags at once, without strikes.
+//    A mix of client kinds from one address is one strike, at most once in ten minutes.
 async function countStrike(req, env, ctx, visitor, path, status) {
   const url = new URL(req.url);
   const target = decoded(url.pathname + url.search);
@@ -768,7 +822,8 @@ async function countStrike(req, env, ctx, visitor, path, status) {
       'MEDIUM', parseInt(env.BLOCK_SECONDS || '3600', 10));
     return;
   }
-  if (!namedTool && !probe && !spoof && !metadata && !refused && !retried) return;
+  const mix = clientMix(env, visitor, ua);
+  if (!namedTool && !probe && !spoof && !metadata && !refused && !retried && !mix) return;
   const k = 'strikes:' + visitor;
   const n = parseInt((await load(env, k)) || '0', 10) + 1;
   const limit = parseInt(env.STRIKE_LIMIT || '3', 10);
@@ -797,6 +852,7 @@ async function countStrike(req, env, ctx, visitor, path, status) {
       : namedTool ? 'requests from a self-named attack tool or probes'
       : refused ? 'strikes, the last one a refused request to a route marked sensitive'
       : retried ? 'strikes, the last one a changed retry after an error on a route marked sensitive'
+      : mix ? `strikes, the last one ${mix.length} kinds of command-line client (${mix.join(', ')}) from one address within a minute`
       : 'probes for sensitive paths';
     await flag(env, ctx, req, visitor, `${n} ${what}`, 'MEDIUM', block);
   } else {

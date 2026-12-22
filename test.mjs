@@ -1014,4 +1014,70 @@ ok('an allowlisted address may run a scanner', (await call(env, '/', '9.9.9.9'))
   ok('new decoys link to no outside address and run no script', !/https?:\/\//.test(hay) && !/<script|<img|<link|<iframe/i.test(hay));
 }
 
+// Client mix: one address speaking as several kinds of command-line client within a minute.
+{
+  const UAS = { curl: 'curl/8.5.0', py: 'python-requests/2.32.3', go: 'Go-http-client/2.0',
+    aws: 'aws-sdk-js/3.600.0', browser: 'Mozilla/5.0 (X11; Linux x86_64) Firefox/133.0' };
+  const send = async (e, ip, uas, n, path = '/pricing') => {
+    for (let i = 0; i < n; i++) await call(e, path, ip, { headers: { 'user-agent': uas[i % uas.length] } });
+  };
+  const strikes = (e, ip) => parseInt(e.store.get('strikes:' + ip) || '0', 10);
+
+  let e = mk('block');
+  await send(e, '60.0.0.1', [UAS.curl, UAS.py, UAS.go], 20);
+  ok('20 requests as three kinds of client in a minute is one strike', strikes(e, '60.0.0.1') === 1);
+  ok('a client mix alone does not block', (await call(e, '/pricing', '60.0.0.1')).status === 200);
+  await send(e, '60.0.0.1', [UAS.curl, UAS.py, UAS.aws], 40);
+  ok('a second mix within ten minutes is not counted again', strikes(e, '60.0.0.1') === 1);
+  ok('still not blocked after repeated mixes', (await call(e, '/pricing', '60.0.0.1')).status === 200);
+
+  e = mk('block');
+  await send(e, '60.0.0.2', [UAS.curl, UAS.py, UAS.go], 19);
+  ok('19 requests is under the threshold', strikes(e, '60.0.0.2') === 0);
+
+  e = mk('block');
+  await send(e, '60.0.0.3', [UAS.curl, UAS.py], 40);
+  ok('two kinds of client is not a mix', strikes(e, '60.0.0.3') === 0);
+
+  e = mk('block');
+  await send(e, '60.0.0.4', [UAS.curl, UAS.py, UAS.browser, 'Mozilla/5.0 (Macintosh) Safari/605.1.15'], 40);
+  ok('browsers do not count as a kind of client', strikes(e, '60.0.0.4') === 0);
+
+  e = mk('block');
+  for (let i = 0; i < 40; i++) await call(e, '/pricing', '60.0.0.5');
+  ok('requests without a user-agent do not count', strikes(e, '60.0.0.5') === 0);
+
+  e = mk('block');
+  await send(e, '60.0.0.6', [UAS.curl], 10); await send(e, '60.0.0.7', [UAS.py], 10); await send(e, '60.0.0.8', [UAS.go], 10);
+  ok('kinds of client are counted per visitor, not together',
+    strikes(e, '60.0.0.6') + strikes(e, '60.0.0.7') + strikes(e, '60.0.0.8') === 0);
+
+  e = mk('block'); e.CLIENT_MIX = 'off';
+  await send(e, '60.0.0.9', [UAS.curl, UAS.py, UAS.go], 40);
+  ok('CLIENT_MIX = "off" switches the check off', strikes(e, '60.0.0.9') === 0);
+
+  // The window is one minute: the same requests spread over a longer time are not a mix.
+  e = mk('block');
+  const realNow = Date.now;
+  let t = realNow();
+  Date.now = () => t;
+  for (let i = 0; i < 40; i++) { t += 4000; await call(e, '/pricing', '60.0.0.10', { headers: { 'user-agent': [UAS.curl, UAS.py, UAS.go][i % 3] } }); }
+  Date.now = realNow;
+  ok('the same requests spread over several minutes are not a mix', strikes(e, '60.0.0.10') === 0);
+
+  // With other strikes it adds up: two scanner-style misses plus a mix reach the limit of three.
+  e = mk('block');
+  await call(e, '/db.sql', '60.0.0.11', { headers: { 'user-agent': UAS.curl } });
+  await call(e, '/phpmyadmin', '60.0.0.11', { headers: { 'user-agent': UAS.py } });
+  logged.length = 0;
+  await send(e, '60.0.0.11', [UAS.go, UAS.curl, UAS.py], 18);
+  ok('a mix on top of two other strikes flags the visitor', (await call(e, '/pricing', '60.0.0.11')).status === 403);
+  const ev = logged.find(l => l.visitor === '60.0.0.11' && /kinds of command-line client/.test(l.reason || ''));
+  ok('the flag names the kinds of client seen', !!ev && /curl, go, python/.test(ev.reason));
+
+  e = mk('block');
+  await send(e, '9.9.9.9', [UAS.curl, UAS.py, UAS.go], 40);
+  ok('an allowlisted address is never counted', strikes(e, '9.9.9.9') === 0);
+}
+
 process.exit(fail ? 1 : 0);

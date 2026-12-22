@@ -29,5 +29,6 @@ IDENTITY = "on"               # "on" links strikes across addresses by network a
 SENSITIVE_PATHS = ""          # your own sensitive routes, e.g. "/api/users,/api/export,/admin/api/*"; a refusal or a changed retry after an error there is a strike. Not for sign-in pages
 BLOCK_STATUS = "403"          # what block mode answers: "403" Forbidden, or "404" Not Found so a refused agent sees nothing worth working on
 BURST_PATHS = "50"            # different paths one visitor may ask for in a minute; at that number, if four in five were refused or missing, the visitor is flagged. "0" switches it off; values under 10 are ignored
+CLIENT_MIX = "on"             # one strike (never a flag by itself) when one address makes 20 requests in a minute as three or more kinds of command-line client; "off" switches it off
 
 # Secret, set once with hidden input:  npx wrangler secret put HONEY_SECRET

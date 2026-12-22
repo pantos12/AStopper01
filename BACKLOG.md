@@ -64,6 +64,10 @@ One or two items are taken per automatic run, top first unless research says oth
       `/phpinfo.php` with a PHP information page that lists the bait as environment variables;
       PHP version chosen from the secret (2026-12-22, fifteenth run; sources: Huntback, an X post
       on how fast agents spot poor decoys).
+- [x] Client-mix signal: 20 requests in a minute from one address as three or more kinds of
+      command-line client is one strike, at most once in ten minutes, never a flag by itself;
+      counted in memory, `CLIENT_MIX = "off"` switches it off (2026-12-22, sixteenth run;
+      sources: Elastic's hunt as described in the CSA fingerprints note, Vectra).
 
 ## Open
 
@@ -84,8 +88,6 @@ One or two items are taken per automatic run, top first unless research says oth
       entirely in favour of checksum-only keys, or keep it as an easy string to search logs for.
 - [ ] Mapping signature: API-docs fetch (swagger/openapi) followed at once by an invented path
       should count double. (Source: Wiz via SOC Prime.)
-- [ ] Client-mix signal: three or more client families (curl, Python, browser, Go) from one visitor
-      within a minute as a strike. (Source: Elastic.)
 - [ ] "Fake win" decoys: decoy login that accepts the bait credentials and serves a slow, empty
       admin page, to spend agent budget. Passive only. (Source: CSA, Microsoft.)
 - [ ] Decoy runtime-config paths (`/env.js`, `/assets/config.json`) as opt-in decoys; not on by
@@ -123,9 +125,6 @@ One or two items are taken per automatic run, top first unless research says oth
       the shared strike count is in memory per instance; a client that changes network or
       user-agent per request is not linked. Decision for Djuro: whether a flagged fingerprint
       should also be tarpitted (slowed, not blocked) on its first request from a new address.
-- [ ] Client-mix signal, with numbers: 20 or more requests and three or more client families from
-      one address in a minute. (Source: Elastic's hunt as summarised by CyberLearner, 2026-12-18.)
-      Same item as "Client-mix signal" above; needs in-memory per-request counting.
 - [ ] Git tripwires, what is left: `/.git/index` and object paths (`/.git/objects/...`) are not
       decoys yet; a miss on them counts as an ordinary strike. Serving believable objects means
       building compressed Git objects in the Worker. Decision for Djuro: worth the extra code?
@@ -241,6 +240,27 @@ One or two items are taken per automatic run, top first unless research says oth
       or use up its storage. Here the write budget and the in-memory fallback cover storage;
       alerts are not rate-limited per minute. Possible small item: cap webhook alerts per minute
       and fold the rest into the daily summary. (Source: X, 2026-12-21.)
+- [ ] Client-mix follow-ups. Decisions for Djuro: whether his own build or monitoring jobs
+      reach the site from one address with several tools (they belong in `ALLOW_IPS`; the signal
+      is one strike only, so on its own it changes nothing). Not done: a count shared between
+      Worker instances; counting a browser user-agent next to two tool families; requests to
+      decoys and by already flagged visitors are not counted. (2026-12-22.)
+- [ ] Self-labels need an anchor: the CSA note warns that "probe", "pentest-" and similar words
+      also appear in sanctioned tests and ordinary names, and that the task-number mark (the
+      letter i plus digits) collides with everyday strings unless it has four to seven digits
+      and sits next to a framework word. The Worker already asks for the framework name before
+      the number (`TOOL_NAME`); "pentest-recon" in `TOOL_UA` is the one bare self-label. Keep it
+      as a strike only. Confirms the 2026-12-21 decision not to adopt the bare task number.
+      (Source: CSA, 2026-11-27, read 2026-12-22.)
+- [ ] Review date for fixed strings: the same note advises giving exact-string rules an expiry
+      or review date because defaults change with releases. Possible small item: a dated comment
+      on `TOOL_UA` and `SCANNER_UA`, reviewed every few months. (Source: CSA.)
+- [ ] Fast variations of one route: one report counts 60 or more variants of a route in two
+      minutes. Adds a number to the "Repeated variations of one request" item above.
+      (Source: arXiv timeline paper, second-hand, 2026-12-22.)
+- [ ] Research tooling: on 2026-12-22 the Firecrawl account had no credits left, so that run
+      used plain web search and could not search X. Decision for Djuro: run less often (five
+      runs a day find little that is new) or add credits.
 
 ## Rejected
 
