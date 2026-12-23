@@ -89,6 +89,21 @@ const PROBE =
 // The last group is the "does this site answer 404 properly?" check that agent frameworks send
 // before mapping a site: a made-up path such as /zzz-nonexistent-xyz123.
 
+// Stored data left on a web server by mistake: database files, saved-session files, dumps and
+// further archive types, and anything under a /backup or /backups folder. Agents ask for these
+// by name because one file can hold every session or the whole database. Same rule as PROBE: it
+// counts only when the site answers 404 or 403, so a site that really offers such a download
+// is not affected.
+const DATA_PROBE = /\.(pkl|pickle|sqlite3?|db|dump|tgz|7z|rar|bz2)$|\/backups?(\/|$)/i;
+
+// Addresses of AI services that are often left open without a password: the tool endpoint of an
+// AI assistant (/mcp), the model lists of a model server (/v1/models, /api/tags), and the
+// management addresses of two common AI workflow and experiment tools. Agents try them on every
+// site. Matched only at the start of the path, and again only on a 404 or 403, so a site that
+// really runs one of these is not affected. AI_PROBES = "off" stops counting them.
+const AI_PROBE = /^\/(mcp|v1\/models|api\/tags|api\/v1\/chatflows|(ajax-)?api\/2\.0\/mlflow)(\/|$)/i;
+const aiProbesOn = env => (env.AI_PROBES || 'on').toLowerCase() !== 'off';
+
 // Clients that name themselves as an attack framework or one of its helpers. Renamed forks drop
 // these strings, so this is a cheap extra signal and never the main one. Each request with such a
 // user-agent counts as one strike, whatever the path and whatever the origin answers.
@@ -1063,7 +1078,8 @@ async function countStrike(req, env, ctx, visitor, path, status) {
   const namedTool = TOOL_UA.test(ua) || SCANNER_UA.test(ua) || TOOL_NAME.test(ua) || TOOL_PATH.test(target) ||
     (status >= 400 && status < 500 && TOOL_NAME.test(target));
   const metadata = METADATA_ADDR.test(target);
-  const probe = (status === 404 || status === 403) && PROBE.test(path);
+  const probe = (status === 404 || status === 403) &&
+    (PROBE.test(path) || DATA_PROBE.test(path) || (aiProbesOn(env) && AI_PROBE.test(path)));
   const spoof = (status === 401 || status === 403) && claimsLoopback(req);
   const sensitive = isSensitive(env, path);
   const refused = sensitive && (status === 401 || status === 403);

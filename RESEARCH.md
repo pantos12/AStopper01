@@ -1311,3 +1311,66 @@ What changed because of it:
   walks, refusals given by Cloudflare first). `wrangler.toml`: two new variables (`UA_SWITCH`,
   `ID_WALK`); route, KV id and secrets untouched. Nothing deployed.
 - Tests: 431 -> 478, all passing (suite run 3 times before the commit).
+
+## 2026-12-23 (twenty-fourth run, 20:55 UTC)
+
+Seven lookups with Firecrawl (four searches, two X searches in one call, one page opened) for
+anything since the entry five hours earlier. One X search returned six posts, the other none
+(the tool samples at most ten, so that is not proof there were none). A one-day news search
+returned nothing.
+
+What was new:
+
+- **A lab copy of the hack-back honeypot** (X, 23 December). Someone rebuilt NebuSec's ArtexPot
+  and reports that the lure was a saved-session file left in a backup folder, and that the
+  agent fetched and opened it. The trap itself is offensive and stays rejected here. The
+  defensive point is narrower: agents ask by name for stored-data files (session stores,
+  database files, dumps) and look inside backup folders. The same post predicts that fixed
+  decoys will not last, which matches earlier notes on installs sharing the same strings.
+  [X post](https://x.com/Egzeyo/status/2135797834150498638),
+  [Dark Reading on ArtexPot](https://www.darkreading.com/cybersecurity-operations/artexpot-turns-tables-ai-pen-testing-tool)
+  (search summary only; its closing remark is that a touched decoy is already worth having
+  without any counter-attack).
+- **Another free decoy proxy** (X, 23 December, by its author). It answers suspicious probes
+  with fakes instead of 403: decoy `.env` files, canary keys, fake MCP endpoints and writes
+  that only pretend to succeed. Not opened, nothing taken from it; it is a second source for
+  two open backlog items (AI-service addresses, simulated writes).
+  [X post](https://x.com/NealSwaelens/status/2135794114008404221)
+- **Cyderes summary of ARTEX** (read in full; mostly about what happens on a server after a
+  break-in, which a website Worker cannot see). Useful here:
+  - The workers run ordinary tools (nmap, curl, wget, Python clients, a scripted Chromium) and
+    are often sent through home-broadband relays, so address lists alone do not hold.
+  - There is a re-test step that goes back to earlier findings to confirm them.
+  - Renamed copies in circulation: ScopeWeaver, CORVID, AntiFox.
+  - Advice for defenders is general: rotate leaked keys, shrink what faces the internet, alert
+    on fast automated probing.
+  [Cyderes](https://www.cyderes.com/howler-cell/artex)
+- **Seen again or not relevant:** the ThreatDefence rule collection, the r/cybersecurity thread
+  on not answering 403, an Aviatrix page on ArtexPot, posts on a security-company purchase, a
+  regional rebrand of the framework sold as a testing product, and general commentary. Two
+  explainer pages were not opened. No code, address, domain, file name, rule or indicator from
+  any source was used; the malware indicators printed in the Cyderes post were not copied.
+
+What changed because of it:
+
+- **Stored-data files and backup folders** now count as scanner-style misses. A request the
+  site answers 404 or 403 for a path ending in `.pkl`, `.pickle`, `.sqlite`, `.sqlite3`, `.db`,
+  `.dump`, `.tgz`, `.7z`, `.rar` or `.bz2`, or for anything under `/backup` or `/backups`, is
+  one strike. Choices made:
+  - Misses only. A site that really offers such a download answers 200 and is not counted.
+  - `/backup` must be a whole folder name, so `/backup-solutions` or a blog post about backups
+    is not a hit.
+  - No new decoy: the Worker still serves nothing on these paths. A lure file of that kind is
+    exactly what the hack-back honeypot uses, and that stays out.
+- **Addresses of open AI services** now count the same way (`AI_PROBES`, on by default):
+  `/mcp`, `/v1/models`, `/api/tags`, `/api/v1/chatflows` and the MLflow API prefix, matched at
+  the start of the path and only on a 404 or 403. Choices made:
+  - The list is short and from general knowledge of those products, not from any source read
+    today. n8n and Dify were left out because no source in hand gives their addresses.
+  - It can be switched off, because an AI assistant a visitor uses may look for `/mcp` by
+    itself. One such miss is one strike and never a flag alone.
+- README: one feature bullet. `wrangler.toml`: one new variable (`AI_PROBES`); route, KV id and
+  secrets untouched. Nothing deployed.
+- Noted for Djuro, not changed: misses on `/.well-known/` addresses that browsers and phones
+  ask for by themselves count as strikes today (see BACKLOG.md).
+- Tests: 478 -> 520, all passing (suite run 3 times before the commit).

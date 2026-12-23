@@ -101,6 +101,16 @@ One or two items are taken per automatic run, top first unless research says oth
       minute, answered by the site, is one strike, at most one in ten minutes (`ID_WALK`). Covers
       the "fast variations of one route" idea for the numbered case (2026-12-23, twenty-third
       run; source: Cloudflare incident write-up).
+- [x] Stored-data files and backup folders count as scanner-style misses: `.pkl`, `.pickle`,
+      `.sqlite`, `.sqlite3`, `.db`, `.dump`, `.tgz`, `.7z`, `.rar`, `.bz2`, and anything under
+      `/backup` or `/backups`, on a 404 or 403 only (2026-12-23, twenty-fourth run; source: an X
+      post about a lab copy of a hack-back honeypot whose lure was a saved-session file in a
+      backup folder. Only the "agents ask for such files" idea was taken; the trap itself stays
+      rejected).
+- [x] AI-service probes, the path part: `/mcp`, `/v1/models`, `/api/tags`, `/api/v1/chatflows`
+      and the MLflow API prefix count as scanner-style misses on a 404 or 403, matched at the
+      start of the path; `AI_PROBES = "off"` stops it (2026-12-23, twenty-fourth run; sources:
+      Shadowserver item below, and an X post about a decoy proxy that fakes MCP endpoints).
 
 ## Open
 
@@ -145,9 +155,11 @@ One or two items are taken per automatic run, top first unless research says oth
 - [ ] Relay attempts: requests that try to use the site as a proxy (a full URL for another host
       in the request line, or CONNECT) as a strike. (Source: Shadowserver, six in ten framework
       addresses tried it.) Needs a check of what Cloudflare passes through to a Worker.
-- [ ] AI-service probes: model-listing, MCP and automation-tool paths (n8n, Dify, Flowise, MLflow)
-      as PROBE entries, and AI coding assistant credential files as decoys. (Source: Shadowserver.)
-      Needs care on sites that really serve such paths.
+- [ ] AI-service probes, what is left: n8n and Dify paths (not added: no source in hand gives
+      their exact addresses), and a decoy that answers on `/mcp` instead of only counting the
+      miss. Decision for Djuro: keep `AI_PROBES` on by default? An AI assistant a visitor uses
+      may look for `/mcp` on a site by itself; that is one strike, never a flag alone. (Source:
+      Shadowserver.)
 - [ ] Headless-browser fallback: agents switch to a scripted Chromium when command-line clients
       are refused, so user-agent and client-family signals weaken; favours bait and path signals.
       (Source: CSA Cairn note.) No change needed now; keep in mind for the identity item.
@@ -407,6 +419,23 @@ One or two items are taken per automatic run, top first unless research says oth
 - [ ] Count per sign-in token, not per address: advice to rate-limit by `Authorization` header
       or session cookie. Out of scope for a decoy Worker (it would have to remember tokens);
       README points to a Cloudflare rate-limiting rule instead. (Source: Cloudflare, 22 December.)
+- [ ] Possible false strikes on `/.well-known/`: every path that starts with a dot counts as a
+      scanner-style miss when the site answers 404, and browsers, phones and password managers
+      ask for some `/.well-known/` addresses by themselves (the change-password address, app-link
+      files, a browser's developer-tools file). Three in ten minutes from one visitor is
+      unlikely but they add to other strikes. Proposed: do not count `/.well-known/` misses
+      except the ones scanners want. Decision for Djuro, since it loosens an existing rule.
+      (Source: code review during the twenty-fourth run, not outside research.)
+- [ ] More renamed copies named in a vendor summary: CORVID (new here; ScopeWeaver and AntiFox
+      are already in the user-agent list). Not added: no source gives what it sends, and it is
+      an ordinary word. (Source: Cyderes.)
+- [ ] The frameworks re-test: one write-up says ARTEX has a step that goes back to earlier
+      findings to confirm they still work. A visitor in shadow mode who returns to the same
+      decoy hours later is therefore a strong sign. Check what the "repeat-answer" work already
+      covers before adding anything. (Source: Cyderes.)
+- [ ] Simulated writes for flagged visitors (a new open-source decoy proxy advertises them):
+      same idea as the open "writes that report success" item; second source, no change.
+      (Source: X post by its author, 23 December; the project itself was not opened.)
 
 ## Rejected
 

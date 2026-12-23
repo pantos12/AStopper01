@@ -1579,4 +1579,69 @@ ok('an allowlisted address may run a scanner', (await call(env, '/', '9.9.9.9'))
   originOverride = null;
 }
 
+// Stored-data files, backup folders and open AI-service addresses count as scanner-style misses.
+{
+  const strikes = (e, ip) => parseInt(e.store.get('strikes:' + ip) || '0', 10);
+  let e = mk('block');
+  const data = ['/backup/session_store.pkl', '/data/app.sqlite', '/db/prod.sqlite3', '/users.db', '/site.dump',
+    '/www.tgz', '/site.7z', '/old.rar', '/home.tar.bz2', '/cache/model.pickle', '/backup', '/backups/2026/full',
+    '/static/backup/latest'];
+  let n = 0;
+  for (const p of data) {
+    const ip = '82.0.0.' + (++n);
+    await call(e, p, ip);
+    ok('a miss on ' + p + ' is one strike', strikes(e, ip) === 1);
+  }
+  const ai = ['/mcp', '/mcp/sse', '/v1/models', '/api/tags', '/api/v1/chatflows', '/api/2.0/mlflow/experiments/search',
+    '/ajax-api/2.0/mlflow/runs/search', '/MCP/'];
+  for (const p of ai) {
+    const ip = '82.0.1.' + (++n);
+    await call(e, p, ip);
+    ok('a miss on ' + p + ' is one strike', strikes(e, ip) === 1);
+  }
+  // Look-alikes that are ordinary pages or files.
+  const plain = ['/backup-solutions', '/blog/backups-explained', '/products/db', '/pickles', '/dbs/list', '/mcps',
+    '/docs/mcp', '/shop/v1/models', '/api/tagsets', '/api/v1/chatflow', '/photos/7z-review', '/dump-truck'];
+  for (const p of plain) {
+    const ip = '82.0.2.' + (++n);
+    await call(e, p, ip);
+    ok('an ordinary 404 on ' + p + ' is not a strike', strikes(e, ip) === 0);
+  }
+
+  // A site that really serves such a file or runs such a service is not affected.
+  originOverride = p => (p === '/downloads/catalogue.db' || p === '/mcp' || p === '/v1/models') ? new Response('ok') : null;
+  for (const p of ['/downloads/catalogue.db', '/mcp', '/v1/models']) await call(e, p, '82.0.3.1');
+  ok('answered data-file and AI-service requests are not strikes', strikes(e, '82.0.3.1') === 0);
+  // A refusal counts like a miss.
+  originOverride = p => p === '/backup/db.sqlite' ? new Response('no', { status: 403 }) : null;
+  await call(e, '/backup/db.sqlite', '82.0.3.2');
+  ok('a 403 on a stored-data path is one strike', strikes(e, '82.0.3.2') === 1);
+  originOverride = null;
+
+  // Three of them flag, and the flag reads like any other probe flag.
+  logged.length = 0;
+  for (const p of ['/backup/session_store.pkl', '/v1/models', '/app.sqlite']) await call(e, p, '82.0.4.1');
+  ok('three such misses flag the visitor', (await call(e, '/pricing', '82.0.4.1')).status === 403);
+  const ev = logged.find(l => l.visitor === '82.0.4.1' && l.event === 'flag');
+  ok('the flag is worded as probes for sensitive paths', !!ev && /3 probes for sensitive paths/.test(ev.reason));
+
+  // The AI-service addresses can be switched off; stored-data files still count.
+  e = mk('block'); e.AI_PROBES = 'off';
+  for (const p of ai) await call(e, p, '82.0.5.1');
+  ok('AI_PROBES = "off" stops counting AI-service addresses', strikes(e, '82.0.5.1') === 0);
+  await call(e, '/users.db', '82.0.5.1');
+  ok('stored-data files still count with AI_PROBES off', strikes(e, '82.0.5.1') === 1);
+  e = mk('block'); e.AI_PROBES = 'OFF';
+  await call(e, '/mcp', '82.0.5.2');
+  ok('AI_PROBES is read without regard to case', strikes(e, '82.0.5.2') === 0);
+
+  e = mk('block');
+  for (const p of ['/users.db', '/mcp', '/backup']) await call(e, p, '9.9.9.9');
+  ok('an allowlisted address is never counted for these', strikes(e, '9.9.9.9') === 0 && !e.store.has('block:9.9.9.9'));
+
+  e = mk('shadow');
+  for (const p of ['/users.db', '/mcp', '/backup']) await call(e, p, '82.0.6.1');
+  ok('shadow mode records the flag and keeps answering', e.store.has('block:82.0.6.1') && (await call(e, '/pricing', '82.0.6.1')).status === 200);
+}
+
 process.exit(fail ? 1 : 0);
