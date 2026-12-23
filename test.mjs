@@ -1288,4 +1288,63 @@ ok('an allowlisted address may run a scanner', (await call(env, '/', '9.9.9.9'))
   originOverride = null;
 }
 
+// Test files and test accounts named "artex-probe-..." / "ArtexProbe..." (no number in the name)
+{
+  let e = mk('block');
+  for (const p of ['/uploads/artex-probe-a1b2.txt', '/api/users/ArtexProbe_qa', '/files?name=artx_probe.txt']) await call(e, p, '73.0.0.1');
+  ok('three missed URLs carrying the probe naming flag a visitor', (await call(e, '/', '73.0.0.1')).status === 403);
+  ok('the reason names a self-named tool', JSON.parse(e.store.get('block:73.0.0.1')).reason.includes('self-named attack tool'));
+  originOverride = p => p.startsWith('/shop/') ? new Response('ok', { status: 200 }) : null;
+  for (const p of ['/shop/artex-probe-kit', '/shop/artex-probe-set', '/shop/artex-probe-case', '/shop/artex-probe-tip']) await call(e, p, '73.0.0.2');
+  originOverride = null;
+  ok('a real page with the probe naming is not a strike', (await call(e, '/', '73.0.0.2')).status === 200);
+  for (const p of ['/artex-problems', '/cartex-probe-1', '/smartx-probe', '/artex-pro', '/probe-artex']) await call(e, p, '73.0.0.3');
+  ok('look-alikes of the probe naming on missing pages are not strikes', (await call(e, '/', '73.0.0.3')).status === 200);
+}
+
+// Decoy settings listing of a Java management interface (/actuator/env)
+{
+  let e = mk('block');
+  let r = await call(e, '/actuator/env', '74.0.0.1');
+  const text = await r.text();
+  const doc = JSON.parse(text);
+  const props = doc.propertySources.find(s => s.name === 'systemEnvironment').properties;
+  ok('actuator decoy answers 200 with the management content type',
+    r.status === 200 && r.headers.get('content-type') === 'application/vnd.spring-boot.actuator.v3+json');
+  ok('actuator decoy has the listing shape: profiles, named sources, value and origin',
+    Array.isArray(doc.activeProfiles) && doc.propertySources.length === 2 &&
+    props.SPRING_DATASOURCE_PASSWORD.origin === 'System Environment Property "SPRING_DATASOURCE_PASSWORD"');
+  ok('actuator decoy carries a bait password, key and cloud secret',
+    props.SPRING_DATASOURCE_PASSWORD.value.length >= 8 && props.API_SECRET_KEY.value.length >= 16 &&
+    /^[A-Za-z0-9]{40}$/.test(props.AWS_SECRET_ACCESS_KEY.value));
+  ok('actuator decoy carries no file date and is not cached',
+    !r.headers.has('last-modified') && r.headers.get('cache-control') === 'no-store');
+  ok('asking for the actuator decoy flags the visitor at once', e.store.has('block:74.0.0.1') &&
+    (await call(e, '/', '74.0.0.1')).status === 403);
+  ok('the bait is recorded against the visitor', [...e.store.keys()].some(k => k.startsWith('bait:')));
+
+  // The database address matches the decoy .env of the same site; the bait differs per visitor.
+  const envFile = await (await call(e, '/.env', '74.0.0.2')).text();
+  const host = /DB_HOST=(\S+)/.exec(envFile)[1];
+  ok('actuator decoy names the same database host as the decoy .env', props.SPRING_DATASOURCE_URL.value.includes('//' + host + ':'));
+  const other = JSON.parse(await (await call(e, '/actuator/env', '74.0.0.3')).text())
+    .propertySources[1].properties.SPRING_DATASOURCE_PASSWORD.value;
+  ok('two visitors get different bait in the actuator decoy', other !== props.SPRING_DATASOURCE_PASSWORD.value);
+
+  // The bait password from the listing, sent to a sign-in by another address, flags that address.
+  const sent = 'user=admin&pass=' + props.SPRING_DATASOURCE_PASSWORD.value;
+  await call(e, '/login', '74.0.0.9', { method: 'POST', body: sent, headers: { 'content-length': String(sent.length) } });
+  ok('the bait password from the actuator decoy flags whoever submits it', e.store.has('block:74.0.0.9'));
+
+  // Shadow mode keeps answering with the same content; a missing secret falls through.
+  e = mk('shadow');
+  const one = await (await call(e, '/actuator/env', '74.0.1.1')).text();
+  const two = await (await call(e, '/actuator/env', '74.0.1.1')).text();
+  ok('shadow mode serves the actuator decoy the same way twice', one === two && e.store.has('block:74.0.1.1'));
+  e = mk('block');
+  delete e.HONEY_SECRET;
+  ok('missing secret: the actuator path falls through to origin, no 500', (await call(e, '/actuator/env', '74.0.2.1')).status === 404);
+  ok('other actuator paths are not decoys', (await call(mk('block'), '/actuator/health', '74.0.3.1')).status === 404);
+}
+
 process.exit(fail ? 1 : 0);

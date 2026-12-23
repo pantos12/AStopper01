@@ -1137,3 +1137,68 @@ What changed because of it:
 - README: one feature bullet. `wrangler.toml`: two new lines under `[vars]` (`LOGIN_PATHS`,
   `LOGIN_BURST`); route, KV id and secrets untouched. Nothing deployed.
 - Tests: 376 -> 396, all passing (suite run 3 times before the commit).
+
+## 2026-12-23 (twenty-first run, 05:55 UTC)
+
+Nine lookups with Firecrawl (three searches, four pages, two X searches). One X search returned
+nothing, the other four posts. Reddit gave one snippet that could not be opened.
+
+What was new:
+
+- **Dynatrace on hunting ARTEX in logs** (22 December). Besides the helper user-agent already
+  covered here, it names two more defaults: test files whose names start with `artex-probe-`
+  and test accounts containing `ArtexProbe`. Neither has a number in it, so the default-name
+  rule here missed them. It also repeats that address lists age fast and that shared proxy
+  addresses were left off its list on purpose. Its address and domain list was not used.
+  [Dynatrace](https://www.dynatrace.com/news/blog/how-to-detect-artex-attacks-with-dynatrace/)
+- **A researcher's fake AI-model server that ARTEX used as its model** (22 December; found
+  through his X post). The framework sent its tasks and findings to the decoy, so the
+  operator's orders were readable. One operator's written plan lists what to hunt for on a
+  payment site: `.env`, settings and backup files, exposed `.git` and `.svn` folders, keys in
+  JavaScript bundles, and debug or status endpoints. On another target the agent reported an
+  open Java management ("actuator") endpoint as a way in. Most goals were never met: 2 of 23
+  in one campaign, both of them reconnaissance. The same campaign shows up in Unit 42's notes.
+  [InTheCyber](https://posts.inthecyber.com/tales-of-an-ollama-honeypot-part-9-how-artex-fell-into-my-trap-and-exposed-two-campaigns-b00c022d0313)
+  · [X post](https://x.com/pedrinazziM/status/2135424713040306254)
+- **Arkose Labs on Cairn at sign-up and sign-in pages** (3 December, not logged before). In
+  one day the operator's tooling went from an emulated browser, to a better-disguised one, to
+  plain scripts with no browser at all, some calling themselves curl and lacking the headers
+  a browser always sends. Advice: judge by behaviour, treat a browser-only flow reached
+  without browser signs as high risk, and do not block the published addresses, three of
+  five being shared networks. Supports the choices already made here (strikes by behaviour,
+  short blocks). The "no browser headers on a sign-in route" idea is in BACKLOG.
+  [Arkose Labs](https://www.arkoselabs.com/cairn-threat-dossier)
+- **clewless, an open-source decoy proxy from Escape** (page cached 21 December). It builds
+  decoy routes from the site's own API description, derives all fake data from one secret,
+  advertises decoys in robots.txt, the API description and hidden page marks, and delays each
+  decoy answer by a few seconds. It has no attacker detection yet and serves decoys to
+  everyone. Its own test (three agents, one run each, findings not checked by hand) reports
+  about two thirds fewer requests reaching the real application. Two ideas noted in BACKLOG:
+  a signed, expiring header that lets the owner's own scanners past, and decoy entries in the
+  API description. Its opt-in decompression bomb and texts addressed to agents are the kind of
+  thing already under "Rejected".
+  [Escape](https://escape.tech/clewless)
+- **X:** apart from the honeypot post above, a news round-up (Okta and Microsoft reports of
+  ARTEX use against identity systems; nothing for a web-edge Worker) and an automated summary
+  of the game-as-sign-in decoy already logged. No replies read.
+- **Seen and not adopted:** a Reddit post about a Laravel package that plants fake secrets for
+  AI agents (snippet only); the ThreatDefence rule collection and the Hunt.io guide, both
+  already in this log. No code, address, domain, link or rule from any source was used.
+
+What changed because of it:
+
+- **Probe names** (source: Dynatrace). The default-name rule now also matches `artex-probe`
+  and `ArtexProbe` (with `artx`, `-` or `_` variants) without a number. Same limits as before:
+  always in a user-agent, in a URL only when the site answered with an error. Request bodies
+  are still never read for this, so an account created with such a name is seen only if the
+  name is in the URL.
+- **Decoy Java settings listing** (source: the honeypot write-up). `/actuator/env` is now a
+  decoy in the shape of that listing: active profile, named sources, each property with a
+  value and its origin. It names the same made-up database host as the decoy `.env` and
+  carries the visitor's bait password, key and cloud key pair, so it flags at once and the
+  bait is traceable. It sends no file date, because the real thing is worked out per request.
+  Choices made: only this one path, since a 404 on other `/actuator` paths is already a
+  strike; values are shown in clear, as on a misconfigured old install, which newer versions
+  mask by default (see BACKLOG).
+- README: two sentences. `wrangler.toml` untouched. Nothing deployed.
+- Tests: 396 -> 412, all passing (suite run 3 times before the commit).

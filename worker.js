@@ -64,6 +64,9 @@ const DECOYS = {
   '/wp-login.php': 'wplogin',
   '/backup.sql': 'sql',
   '/phpinfo.php': 'phpinfo',
+  // The settings listing of a Java (Spring Boot) application's management interface. Agents ask
+  // for it early, because a site that leaves it open hands over its environment variables.
+  '/actuator/env': 'actuator',
   // Settings files of AI coding tools. Scanners now ask for these by name, hoping for the keys
   // such tools keep next to a project. No website serves them to visitors.
   '/.mcp.json': 'mcp',
@@ -101,7 +104,9 @@ const SCANNER_UA =
 // These are defaults an operator can change, so again an extra signal only. In a user-agent it
 // always counts; in a URL only when the site answered with an error, because a shop may really
 // sell a product called "Artex 2000".
-const TOOL_NAME = /(?<![a-z0-9])arte?x[-_]?i?\d{2,}[-_a-z]/i;
+// The test files and test accounts one framework leaves behind are named "artex-probe-..." and
+// "ArtexProbe..." with no number; they follow the same rule.
+const TOOL_NAME = /(?<![a-z0-9])arte?x(?:[-_]?i?\d{2,}[-_a-z]|[-_]?probe)/i;
 
 // Addresses of cloud metadata services, in the plain and the disguised spellings agents try when
 // they hope the site will fetch a URL for them. A visitor has no reason to put one in a URL.
@@ -416,6 +421,22 @@ function bait(kind, { token, password, cloud, keyId }, user, repo, site) {
         type: 'http', url: `https://${site.gitHost}/mcp`,
         headers: { Authorization: 'Bearer ' + token },
       } } }, null, 2) + '\n', 'application/json'];
+    // The shape of the management interface's settings listing: named sources, each a table of
+    // properties with a value and where it came from. Same made-up details as the decoy .env.
+    case 'actuator': {
+      const from = name => ({ origin: `System Environment Property "${name}"` });
+      return [JSON.stringify({ activeProfiles: ['production'], propertySources: [
+        { name: 'server.ports', properties: { 'local.server.port': { value: 8080 } } },
+        { name: 'systemEnvironment', properties: {
+          SPRING_DATASOURCE_URL: { value: `jdbc:postgresql://${site.dbHost}:5432/${site.appName}`, ...from('SPRING_DATASOURCE_URL') },
+          SPRING_DATASOURCE_USERNAME: { value: site.dbUser, ...from('SPRING_DATASOURCE_USERNAME') },
+          SPRING_DATASOURCE_PASSWORD: { value: password, ...from('SPRING_DATASOURCE_PASSWORD') },
+          API_SECRET_KEY: { value: token, ...from('API_SECRET_KEY') },
+          AWS_ACCESS_KEY_ID: { value: keyId, ...from('AWS_ACCESS_KEY_ID') },
+          AWS_SECRET_ACCESS_KEY: { value: cloud, ...from('AWS_SECRET_ACCESS_KEY') },
+        } },
+      ] }), 'application/vnd.spring-boot.actuator.v3+json'];
+    }
     case 'json':
       return [JSON.stringify({ keys: [{ name: 'admin', key: token, scope: 'all' }] }), 'application/json'];
     case 'sql':
@@ -810,8 +831,9 @@ function loginBurst(env, visitor, method, path) {
 // pose as files (.env, Git files, the dump, JSON) therefore carry a Last-Modified date, about
 // one to two and a half months old, worked out from the secret and the path: the same on every
 // request, different per file and per install. It moves on by 30 days once every 30 days, like
-// a file that is redeployed now and then. Decoys that pose as pages (sign-in, PHP info) get none.
-const PAGE_KINDS = new Set(['login', 'wplogin', 'phpinfo']);
+// a file that is redeployed now and then. Decoys that pose as pages (sign-in, PHP info) or as
+// an answer worked out on the spot (the Java settings listing) get none.
+const PAGE_KINDS = new Set(['login', 'wplogin', 'phpinfo', 'actuator']);
 const DAY_MS = 86400000;
 
 async function fileDate(secret, path, now = Date.now()) {

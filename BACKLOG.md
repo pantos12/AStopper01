@@ -85,6 +85,10 @@ One or two items are taken per automatic run, top first unless research says oth
       `LOGIN_PATHS` are one strike per run (`LOGIN_BURST`); off until routes are listed
       (2026-12-23, twentieth run; sources: Cloudflare's stateful-detection post, and the earlier
       r/AusCyber and Fortinet spray figures).
+- [x] Probe names: `artex-probe-...` files and `ArtexProbe...` accounts count like the other
+      default names (2026-12-23, twenty-first run; source: Dynatrace).
+- [x] Decoy Java settings listing on `/actuator/env` with per-visitor bait (2026-12-23,
+      twenty-first run; source: InTheCyber honeypot write-up).
 
 ## Open
 
@@ -345,6 +349,23 @@ One or two items are taken per automatic run, top first unless research says oth
 - [ ] Research tooling: Firecrawl worked again on the twentieth run. X search ran twice and
       returned no posts; it samples at most ten, so that is not proof there were none. Reddit
       pages cannot be read through it (search snippets only).
+- [ ] Decoy `/actuator/env` follow-ups. Decisions for Djuro: a site that really runs a Java
+      management interface on that path would have it replaced by the decoy (it should not be
+      public anyway, but he should know); current versions mask values with asterisks unless
+      told otherwise, so clear values say "old or misconfigured", which is the lure but also
+      a possible tell; a plainly non-Java site offering it is the same question as the PHP
+      decoys above. Not done: `/actuator` index, `/actuator/heapdump`, `/.svn/` decoys.
+      (2026-12-23, twenty-first run; source: InTheCyber honeypot.)
+- [ ] Probe names in request bodies: accounts created as `ArtexProbe...` are only seen when
+      the name is in the URL; bodies are not read for names. Reading sign-up bodies would need
+      the owner to list the sign-up route. (Source: Dynatrace.)
+- [ ] Sign-in without browser signs: a POST to a route in `LOGIN_PATHS` that lacks the headers
+      every browser sends (language, fetch metadata) as an extra signal. A mobile app or an
+      API client looks the same, so opt-in at most. (Source: Arkose Labs, 2026-12-03.)
+- [ ] Pass for the owner's own scanners: a signed header that expires, instead of `ALLOW_IPS`
+      only. Adds a secret to manage; decision for Djuro. (Source: Escape, clewless.)
+- [ ] Decoy entries in the site's API description, covered by the "Honey hints follow-ups"
+      item; one more tool now does it. (Source: Escape, clewless.)
 
 ## Rejected
 
