@@ -81,6 +81,10 @@ One or two items are taken per automatic run, top first unless research says oth
 - [x] Decoy files carry a `Last-Modified` date worked out from the secret and the path; decoy
       pages carry none. `ReconProbe/` added to the self-named user-agents (2026-12-22,
       nineteenth run; sources: AgentSnare paper, Fortinet).
+- [x] Sign-in bursts: 30 POST requests from one visitor in a minute to the routes listed in
+      `LOGIN_PATHS` are one strike per run (`LOGIN_BURST`); off until routes are listed
+      (2026-12-23, twentieth run; sources: Cloudflare's stateful-detection post, and the earlier
+      r/AusCyber and Fortinet spray figures).
 
 ## Open
 
@@ -110,9 +114,6 @@ One or two items are taken per automatic run, top first unless research says oth
 - [ ] Write budget follow-ups: skip the strike write for a self-named tool that is one request
       from being flagged anyway; consider a Durable Object or the Cache API for a counter shared
       between instances (the current cap is per instance). Needs Djuro's view on staying KV-only.
-- [ ] Login-spray signal: many failed POSTs to a login path from one visitor in a minute as
-      strikes. (Source: r/AusCyber live test, Cairn sent thousands.) Needs a per-site login path
-      setting to avoid false positives.
 - [ ] Keep any future delay or "fake win" decoy static (no model calls, no per-request cost).
       (Source: AgentsPulse summary of Tracebit studies.)
 - [ ] Bait password follow-ups: the default bait user name is the same on every install (owner can
@@ -323,6 +324,27 @@ One or two items are taken per automatic run, top first unless research says oth
 - [ ] Static lures do not stop an agent that already has a working exploit (13 kinds tested, no
       change in outcome). No change needed: the decoys here are for catching, and the README
       says so. Weighs against spending effort on "fake win" pages. (Source: AgentSnare paper.)
+- [ ] Sign-in burst follow-ups. Decisions for Djuro: which routes to list in `LOGIN_PATHS` (it
+      is empty, so the check is off until he fills it in; the password-reset route belongs
+      there too), and whether 30 a minute suits his site. Not done: a count shared between
+      Worker instances; the same client spread thinly over many addresses (one report: about
+      1,000 clients with one TLS fingerprint and user-agent on a password-reset page), which
+      the per-address count does not see; a client that says it is a browser while its TLS
+      settings say otherwise (needs a table of browser TLS fingerprints that would date
+      quickly). (2026-12-23, twentieth run; source: Cloudflare.)
+- [ ] Sudden-share signal: one address or one client fingerprint suddenly making up a large
+      part of all traffic. Needs the site's own baseline, which a Worker with per-instance
+      memory does not have; Cloudflare is building this into its WAF (closed beta, alerts and
+      a suggested rule, no blocking yet). No change; worth a README pointer once it is
+      generally available. (Source: Cloudflare, 2026-12-22.)
+- [ ] Edge rules should not name an address: Cloudflare's own suggested rules are built from
+      TLS fingerprint, network, user-agent, method and path, never the client address, because
+      addresses are shared and rotated. Weighs on the open "push flagged addresses into a WAF
+      IP list" item: short-lived entries only, or leave it out. Decision for Djuro. (Source:
+      Cloudflare, 2026-12-22.)
+- [ ] Research tooling: Firecrawl worked again on the twentieth run. X search ran twice and
+      returned no posts; it samples at most ten, so that is not proof there were none. Reddit
+      pages cannot be read through it (search snippets only).
 
 ## Rejected
 

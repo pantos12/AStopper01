@@ -1076,3 +1076,64 @@ What changed because of it:
   request like the others, never a flag by itself; matched only with its version slash.
 - README: one feature bullet added. `wrangler.toml` untouched. Nothing deployed.
 - Tests: 355 -> 376, all passing (suite run 3 times before the commit).
+
+## 2026-12-23 (twentieth run, 00:55 UTC)
+
+Research tooling: Firecrawl had credits again. Eight lookups: three searches (web and news for
+the last day, web for the last week, Reddit for the last week), three page reads and two X
+searches. X returned no posts for either query (the provider samples at most ten posts, so this
+does not prove there were none). Reddit threads cannot be opened through Firecrawl; the search
+snippets showed one thread not yet in this log and it could not be read.
+
+What was new:
+
+- **Cloudflare, "Autonomous WAF"** (22 December; closed beta, alerts and a suggested rule, no
+  blocking by default). Their point is the one this Worker is built on: each request looks
+  harmless and the attack is the sequence (backup and `.env` requests, a few passwords on the
+  sign-in page, then an admin API), which carries on from a new address with different TLS
+  settings after a block. Details that matter here:
+  - One residential address sent over a million sign-in requests to one URL in under an hour
+    while calling itself Chrome with the TLS settings of a Windows HTTP library. About two
+    thirds reached the site, no rate limit fired, and the bot score mostly read "likely
+    human". AStopper01 had no signal for this at all.
+  - An agentic scan began with Nuclei and curl from data centres and moved part-way through to
+    several TLS fingerprints typical of an intercepting proxy, over rotating home addresses.
+    Most answers were 404, and no single address sent enough to trip a rate limit. Supports
+    the fingerprint-linked strikes done on 2026-12-18 and the path-guessing check.
+  - About 1,000 clients on two networks, one TLS fingerprint and one user-agent, kept loading
+    a password-reset page. No single client stood out.
+  - One cloud address suddenly made up almost half of a site's traffic while looking for
+    diagnostics pages and API documentation.
+  - Their suggested rules never name a client address; they use TLS fingerprint, network,
+    user-agent, method and path, and are replayed against a week of traffic first.
+  [Cloudflare](https://blog.cloudflare.com/autonomous-waf)
+- **Security Affairs on the Hunt.io field guide** (19 December). A summary of a source already
+  in this log: how to find the frameworks' own consoles on the internet (page titles,
+  self-signed certificates, default ports, open folders). About the attacker's servers, not a
+  visitor to a site, so nothing for the Worker.
+  [Security Affairs](https://securityaffairs.com/205921/ai/artex-cyberstrikeai-and-more-tracking-the-rise-of-offensive-ai-frameworks.html)
+- **A long Medium article simulating agent attacks on a VPN gateway** (22 December). Behind a
+  paywall; only the opening was readable. It is about remote-access gateways and session
+  revocation, and its numbers come from the author's own model. Nothing used.
+  [Medium](https://medium.com/@roanmonteiro/an-ai-agent-takes-a-vpn-gateway-in-14-minutes-i-simulated-610-000-attacks-to-see-what-stops-it-1c3d706c85ce)
+- **Seen and not adopted:** a Reddit thread about a site owner sending decoy-path visitors to a
+  honeypot network (snippet only, could not be read); a GitGuardian post that mentions decoy
+  credentials inside repositories (inside a company, not at the web edge). No code, address,
+  domain, link or rule from any source was used.
+
+What changed because of it:
+
+- **Sign-in bursts** (source: Cloudflare; the spray figures logged earlier from r/AusCyber and
+  Fortinet pointed the same way). New setting `LOGIN_PATHS`, empty by default, for the owner's
+  sign-in, password-reset or token routes. 30 POST requests from one visitor to those routes
+  within a minute (`LOGIN_BURST`) are one strike and the count starts again, so three such
+  minutes in ten flag the visitor. Counted in memory, no KV write until a strike.
+  Choices made: off until routes are listed, because a default list of sign-in paths would
+  count ordinary API posts on some sites; the answer's status is ignored, because a failed
+  sign-in is a 200 or a redirect on many sites; the body is never read; a strike and not a
+  flag, because an office behind one address could reach 30 once; the "says Chrome, is not
+  Chrome" mismatch was left out (see BACKLOG). The path-list reading is now shared with
+  `SENSITIVE_PATHS`, with no change in behaviour there.
+- README: one feature bullet. `wrangler.toml`: two new lines under `[vars]` (`LOGIN_PATHS`,
+  `LOGIN_BURST`); route, KV id and secrets untouched. Nothing deployed.
+- Tests: 376 -> 396, all passing (suite run 3 times before the commit).

@@ -1220,4 +1220,72 @@ ok('an allowlisted address may run a scanner', (await call(env, '/', '9.9.9.9'))
   ok('the name without its version slash is not counted', !e.store.has('block:71.0.0.2'));
 }
 
+// Sign-in bursts on routes the owner lists (LOGIN_PATHS)
+{
+  const strikes = (e, ip) => parseInt(e.store.get('strikes:' + ip) || '0', 10);
+  const send = async (e, ip, n, path = '/login', method = 'POST') => {
+    for (let i = 0; i < n; i++) await call(e, path, ip, { method, body: method === 'POST' ? 'user=a&pass=b' : undefined });
+  };
+  originOverride = p => /^\/(login|api\/auth)/.test(p) ? new Response('wrong password', { status: 200 }) : null;
+  let e = mk('block');
+  await send(e, '72.0.0.1', 200);
+  ok('LOGIN_PATHS empty: sign-in requests are never counted', strikes(e, '72.0.0.1') === 0);
+
+  e = mk('block'); e.LOGIN_PATHS = '/Login/, /api/auth/*';
+  await send(e, '72.0.0.2', 29);
+  ok('29 sign-in requests in a minute are not a strike', strikes(e, '72.0.0.2') === 0);
+  await send(e, '72.0.0.2', 1);
+  ok('the 30th is one strike, whatever the site answered', strikes(e, '72.0.0.2') === 1);
+  ok('one run of sign-ins does not block', (await call(e, '/pricing', '72.0.0.2')).status === 200);
+  await send(e, '72.0.0.2', 30, '/api/auth/token');
+  ok('a second run, on a route under a listed prefix, is a second strike', strikes(e, '72.0.0.2') === 2);
+  logged.length = 0;
+  await send(e, '72.0.0.2', 30);
+  ok('a third run flags the visitor', (await call(e, '/pricing', '72.0.0.2')).status === 403);
+  const ev = logged.find(l => l.visitor === '72.0.0.2' && l.event === 'flag');
+  ok('the flag says why', !!ev && /30 sign-in requests within a minute/.test(ev.reason));
+  ok('other visitors can still sign in', (await call(e, '/login', '72.0.0.9', { method: 'POST', body: 'x' })).status === 200);
+
+  await send(e, '72.0.0.3', 200, '/login', 'GET');
+  ok('loading the sign-in page is not counted', strikes(e, '72.0.0.3') === 0);
+  await send(e, '72.0.0.4', 200, '/pricing');
+  ok('writes to routes that are not listed are not counted', strikes(e, '72.0.0.4') === 0);
+  await send(e, '72.0.0.5', 200, '/loginhelp');
+  ok('a path that only starts like a listed one is not counted', strikes(e, '72.0.0.5') === 0);
+  await send(e, '9.9.9.9', 200);
+  ok('an allowlisted address is never counted for sign-ins', strikes(e, '9.9.9.9') === 0);
+  const before = originCalls;
+  await send(e, '72.0.0.6', 30);
+  ok('every counted sign-in still reached the site once', originCalls - before === 30);
+
+  e = mk('block'); e.LOGIN_PATHS = '/login'; e.LOGIN_BURST = '0';
+  await send(e, '72.0.0.7', 200);
+  ok('LOGIN_BURST = "0" switches the check off', strikes(e, '72.0.0.7') === 0);
+  e = mk('block'); e.LOGIN_PATHS = '/login'; e.LOGIN_BURST = '3';
+  await send(e, '72.0.0.8', 200);
+  ok('a LOGIN_BURST under 10 is treated as off', strikes(e, '72.0.0.8') === 0);
+  e = mk('block'); e.LOGIN_PATHS = '/login'; e.LOGIN_BURST = '12';
+  await send(e, '72.0.0.10', 12);
+  ok('the sign-in number can be changed', strikes(e, '72.0.0.10') === 1);
+  e = mk('block'); e.LOGIN_PATHS = '/*,/,<bad>';
+  await send(e, '72.0.0.11', 200);
+  ok('a catch-all or malformed LOGIN_PATHS entry is ignored', strikes(e, '72.0.0.11') === 0);
+
+  // The window is one minute: a person retrying a password now and then is never a strike.
+  e = mk('block'); e.LOGIN_PATHS = '/login';
+  const realNow = Date.now;
+  let t = realNow();
+  Date.now = () => t;
+  for (let i = 0; i < 200; i++) { t += 3000; await call(e, '/login', '72.0.0.12', { method: 'POST', body: 'x' }); }
+  Date.now = realNow;
+  ok('a sign-in every three seconds is never a strike', strikes(e, '72.0.0.12') === 0);
+
+  // Shadow mode records the flag and blocks nothing.
+  e = mk('shadow'); e.LOGIN_PATHS = '/login';
+  await send(e, '72.0.0.13', 90);
+  ok('shadow mode flags a sign-in burst', e.store.has('block:72.0.0.13'));
+  ok('shadow mode still lets the sign-in through', (await call(e, '/login', '72.0.0.13', { method: 'POST', body: 'x' })).status === 200);
+  originOverride = null;
+}
+
 process.exit(fail ? 1 : 0);

@@ -36,6 +36,8 @@
 //      Python library, a cloud SDK and so on) within a minute. One strike, never a flag by itself.
 //  15. Baits two more places agents look: a database address with a password in the decoy .env,
 //      and the settings files of AI coding tools (/.mcp.json and the like).
+//  16. Notices password guessing on the sign-in routes you list (LOGIN_PATHS): 30 sign-in
+//      requests from one visitor within a minute count as one strike. Off until you list routes.
 //
 // Bindings: GUARD (KV namespace). Secret: HONEY_SECRET. Vars: see wrangler.toml.
 
@@ -172,8 +174,8 @@ async function addHints(req, env, path, res) {
 //     is how these agents work. At most one such strike per visitor and path in ten minutes,
 //     so a person correcting a form does not collect several.
 // Do not list a sign-in page: people mistype passwords, and each refusal would be a strike.
-function sensitivePaths(env) {
-  return (env.SENSITIVE_PATHS || '').split(',')
+function pathList(text) {
+  return (text || '').split(',')
     .map(s => s.trim().toLowerCase())
     .filter(p => /^\/[a-z0-9\/._-]*\*?$/.test(p) && p !== '/*' && p !== '/')
     .slice(0, 20)
@@ -182,11 +184,13 @@ function sensitivePaths(env) {
       : { exact: p.replace(/\/+$/, '') });
 }
 
-function isSensitive(env, path) {
-  return sensitivePaths(env).some(p => p.exact !== undefined
+function inPathList(text, path) {
+  return pathList(text).some(p => p.exact !== undefined
     ? path === p.exact
     : path === p.prefix || path.startsWith(p.prefix + '/'));
 }
+
+const isSensitive = (env, path) => inPathList(env.SENSITIVE_PATHS, path);
 
 // Remembers, in memory only, the last request each visitor sent to a sensitive path. Returns
 // true when this request follows a failed one and differs from it.
@@ -769,6 +773,39 @@ function writeMisses(env, visitor, method, status) {
   return size;
 }
 
+// ---- Sign-in bursts ----------------------------------------------------------------------------
+// Password guessing arrives as ordinary sign-in requests: one address was seen sending over a
+// million to a single sign-in URL within an hour, each one harmless on its own. Only the owner
+// knows where the site's sign-in, password-reset or token routes are, so LOGIN_PATHS lists them
+// (comma-separated, a trailing "*" for everything under a path; empty, the default, switches
+// the check off). LOGIN_BURST (default 30, values under 10 count as off) is the number of POST
+// requests one visitor may send to those routes within a minute. Reaching it counts as ONE
+// strike and the count starts again. The answer's status is not looked at, because a failed
+// sign-in is a 200 or a redirect on many sites; the body is never read. A person mistyping a
+// password stays far below the number; an office behind one address signing in together could
+// reach it once, which is why it is a strike and not a flag.
+// Counted in this Worker instance's memory only, like the bursts above.
+const logins = new Map(); // visitor -> { start, count }
+
+// Returns the number of sign-in requests when this request completes a run, otherwise 0.
+function loginBurst(env, visitor, method, path) {
+  if (method !== 'POST' || !env.LOGIN_PATHS) return 0;
+  const size = parseInt(env.LOGIN_BURST || '30', 10);
+  if (!(size >= 10)) return 0; // off, or too low to be safe
+  if (!inPathList(env.LOGIN_PATHS, path)) return 0;
+  const now = Date.now();
+  let m = logins.get(visitor);
+  if (!m || now - m.start >= 60000) {
+    m = { start: now, count: 0 };
+    logins.delete(visitor); // re-insert so the oldest entry is always first
+    logins.set(visitor, m);
+    if (logins.size > BURST_VISITORS) logins.delete(logins.keys().next().value);
+  }
+  if (++m.count < size) return 0;
+  logins.delete(visitor);
+  return size;
+}
+
 // A file left on a web server has a date; a page worked out on request has none. Decoys that
 // pose as files (.env, Git files, the dump, JSON) therefore carry a Last-Modified date, about
 // one to two and a half months old, worked out from the secret and the path: the same on every
@@ -864,6 +901,7 @@ async function guard(req, env, ctx, visitor, ip, path) {
 //    A burst of guessed paths flags at once, without strikes.
 //    A mix of client kinds from one address is one strike, at most once in ten minutes.
 //    A run of writes answered "not found" is one strike per run.
+//    A run of sign-in requests on the routes the owner lists is one strike per run.
 async function countStrike(req, env, ctx, visitor, path, status) {
   const url = new URL(req.url);
   const target = decoded(url.pathname + url.search);
@@ -885,7 +923,8 @@ async function countStrike(req, env, ctx, visitor, path, status) {
   }
   const mix = clientMix(env, visitor, ua);
   const missed = writeMisses(env, visitor, req.method, status);
-  if (!namedTool && !probe && !spoof && !metadata && !refused && !retried && !mix && !missed) return;
+  const signIns = loginBurst(env, visitor, req.method, path);
+  if (!namedTool && !probe && !spoof && !metadata && !refused && !retried && !mix && !missed && !signIns) return;
   const k = 'strikes:' + visitor;
   const n = parseInt((await load(env, k)) || '0', 10) + 1;
   const limit = parseInt(env.STRIKE_LIMIT || '3', 10);
@@ -916,6 +955,7 @@ async function countStrike(req, env, ctx, visitor, path, status) {
       : retried ? 'strikes, the last one a changed retry after an error on a route marked sensitive'
       : mix ? `strikes, the last one ${mix.length} kinds of command-line client (${mix.join(', ')}) from one address within a minute`
       : missed ? `strikes, the last one ${missed} writes within a minute to paths that are not there`
+      : signIns ? `strikes, the last one ${signIns} sign-in requests within a minute`
       : 'probes for sensitive paths';
     await flag(env, ctx, req, visitor, `${n} ${what}`, 'MEDIUM', block);
   } else {
