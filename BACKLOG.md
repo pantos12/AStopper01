@@ -93,6 +93,14 @@ One or two items are taken per automatic run, top first unless research says oth
       a route in `LOGIN_PATHS` with no language and no fetch-metadata header, at most one a
       minute per visitor (2026-12-23, twenty-second run; source: Arkose Labs, logged on the
       twenty-first run).
+- [x] Change of disguise: a request the site refused to a self-named script that comes back within
+      a minute, same address and path, as a browser is one strike, at most one in ten minutes
+      (`UA_SWITCH`, on by default); a user-agent that is only the word "recon" counts as a
+      self-named tool (2026-12-23, twenty-third run; source: Cloudflare incident write-up).
+- [x] Walks through numbered records: 30 different numbers close together on one route within a
+      minute, answered by the site, is one strike, at most one in ten minutes (`ID_WALK`). Covers
+      the "fast variations of one route" idea for the numbered case (2026-12-23, twenty-third
+      run; source: Cloudflare incident write-up).
 
 ## Open
 
@@ -378,6 +386,27 @@ One or two items are taken per automatic run, top first unless research says oth
       only. Adds a secret to manage; decision for Djuro. (Source: Escape, clewless.)
 - [ ] Decoy entries in the site's API description, covered by the "Honey hints follow-ups"
       item; one more tool now does it. (Source: Escape, clewless.)
+- [ ] Disguise and record-walk follow-ups. Decisions for Djuro: keep `UA_SWITCH` on by default
+      (a developer who tries curl and then a browser gets one strike); keep `ID_WALK` at 30 a
+      minute and at one strike in ten minutes, or let a long walk flag by itself (stricter, but
+      a search engine or his own export script could then be blocked). Left out: walks slower
+      than 30 a minute (the write-up's invoice case averaged about five a minute), numbers that
+      are not the first whole-number query value, and walks spread over several addresses.
+      (Source: Cloudflare, 22 December.)
+- [ ] The unprotected twin: the write-up's worst case ran through the site's default platform
+      address and numbered preview links, which a Worker route never sees. README now says so.
+      Idea: a start-up check or README checklist that lists the addresses to switch off; nothing
+      the Worker can do by itself. (Source: Cloudflare, 22 December.)
+- [ ] Error ladder outside `SENSITIVE_PATHS`: one visitor getting 415, then 400, then 500 on the
+      same write route while changing the request each time, from many addresses. The changed-
+      retry strike sees this only on listed routes and per address; a fingerprint-keyed version
+      for any write route is a possible next step. (Source: Cloudflare, 22 December.)
+- [ ] Same request twice, a second apart, directly and through a relay (same client fingerprint,
+      new address) after a redirect or refusal. Fits the open "duplicate-request signal" item.
+      (Source: Cloudflare, 22 December.)
+- [ ] Count per sign-in token, not per address: advice to rate-limit by `Authorization` header
+      or session cookie. Out of scope for a decoy Worker (it would have to remember tokens);
+      README points to a Cloudflare rate-limiting rule instead. (Source: Cloudflare, 22 December.)
 
 ## Rejected
 

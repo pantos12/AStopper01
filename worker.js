@@ -41,6 +41,12 @@
 //  17. Optionally (LOGIN_BROWSER_ONLY = "on") notices a sign-in request that carries none of the
 //      headers a browser always sends. One strike a minute at most. For sites whose sign-in
 //      form is only ever used from a browser; leave it off if an app or an API client signs in.
+//  18. Notices a change of disguise: a request refused while the client named itself as a script
+//      (curl, a Python library and so on) that comes back within a minute, same address and same
+//      path, calling itself a browser. One strike, at most once in ten minutes per visitor.
+//  19. Notices a walk through numbered records: 30 different numbers in a row on one route
+//      (/invoice/1, /invoice/2 ... or ?invoice=1, 2, 3 ...) from one visitor within a minute.
+//      One strike, at most once in ten minutes per visitor, never a flag by itself.
 //
 // Bindings: GUARD (KV namespace). Secret: HONEY_SECRET. Vars: see wrangler.toml.
 
@@ -89,7 +95,9 @@ const PROBE =
 // The framework name is matched only at the start of a word (so "klartext" is not a hit),
 // including the disguised spellings seen in the wild and the URL-encoded form.
 const TOOL_UA =
-  /\bart[e3]x|\ba4tex|\bartx[-_\/]|scopeweaver|antifox|pentest-recon|spa-api-recon|reconprobe\/|hexstrike|cyberstrike|pentagi|\bnorma\/\d/i;
+  /\bart[e3]x|\ba4tex|\bartx[-_\/]|scopeweaver|antifox|pentest-recon|spa-api-recon|reconprobe\/|hexstrike|cyberstrike|pentagi|\bnorma\/\d|^\s*recon\s*$/i;
+// The last one is a user-agent that is the single word "recon", seen in a published incident.
+// Only the whole word alone counts, so "Reconcile/2.0" or a product called Recon is not a hit.
 // The agents' own working folder, which shows up in request paths and parameters when an agent
 // tries to read or include its task files through the target. No real site has it.
 const TOOL_PATH = /\/opt\/artex/i;
@@ -858,6 +866,96 @@ function bareLogin(req, env, visitor, path) {
   return true;
 }
 
+// ---- Change of disguise --------------------------------------------------------------------------
+// An agent that is refused changes how it presents itself and tries again: one incident report
+// shows a request sent as a Python script answered 403 and the same path asked for again five
+// seconds later, from the same address, with a browser's user-agent. A person does not do that;
+// a developer who tries curl and then opens the page in a browser does, which is why this is
+// ONE strike and at most one in ten minutes per visitor, so it can never flag anyone by itself.
+// Counted only when the first request named a command-line client or an attack tool and was
+// answered 401 or 403 by the site, and the second one starts with "Mozilla/" (as every browser
+// does) and arrives within a minute for the same path. What the second request is answered does
+// not matter. UA_SWITCH = "off" switches it off. Kept in this instance's memory only.
+// Not seen here: a refusal by Cloudflare itself before the Worker runs (for example Browser
+// Integrity Check), because the Worker is never called for it.
+const refusals = new Map(); // visitor -> { path: hash of the refused path, at: time }
+
+function disguiseChange(env, visitor, path, ua, status) {
+  if ((env.UA_SWITCH || 'on').toLowerCase() === 'off') return false;
+  const now = Date.now();
+  if (clientFamily(ua)) {
+    if (status === 401 || status === 403) {
+      refusals.delete(visitor); // re-insert so the oldest entry is always first
+      refusals.set(visitor, { path: pathHash(path), at: now });
+      if (refusals.size > BURST_VISITORS) refusals.delete(refusals.keys().next().value);
+    }
+    return false;
+  }
+  const prev = refusals.get(visitor);
+  if (!prev || !/^mozilla\//i.test(ua)) return false;
+  if (now - prev.at >= 60000) { refusals.delete(visitor); return false; }
+  if (prev.path !== pathHash(path)) return false;
+  refusals.delete(visitor);
+  if (memoryGet('switched:' + visitor)) return false; // already counted in the last ten minutes
+  memoryPut('switched:' + visitor, '1', 600);
+  return true;
+}
+
+// ---- Walks through numbered records --------------------------------------------------------------
+// Where records are numbered in order, an agent that finds one readable record asks for the next
+// and the next: reports show about 300 session numbers in two minutes, and thousands of invoices
+// fetched as ?invoice=1, 2, 3. Each request is an ordinary successful page view, so nothing else
+// here sees it. ID_WALK (default 30, "0" switches it off, values under 10 count as off) is the
+// number of DIFFERENT numbers, close together, that one visitor may ask for on one route within
+// a minute. "Close together" means they span less than twice that many, so 30 numbers picked
+// from thousands (a person browsing a shop) do not count, while 1 to 30 in any order do.
+// The number is either the end of the path (/invoice/17, /sessions/session-000017) or, failing
+// that, the first query value that is a whole number (?invoice=17). A path that ends in a file
+// extension is never counted, so numbered images and video segments are left alone, and so are
+// numbers of 13 digits or more, which are timestamps, not record numbers.
+// Reaching the number is ONE strike, at most one in ten minutes per visitor, so this alone never
+// flags anyone: a search engine or the owner's own export script can walk records in order too.
+// Only GET requests that the site answered (any status under 400): numbers that are not there
+// are guesses, and the path-guessing check above already counts those. In this instance's
+// memory only.
+// It cannot protect the records: numbering them unpredictably and checking who asks does that.
+const walks = new Map(); // visitor -> { route: hash, start, seen: Set of numbers }
+
+// Returns { route, n } for a request that names a numbered record, otherwise null.
+function numberedRecord(url) {
+  const path = url.pathname.replace(/\/+$/, '');
+  let m = /^(.*?)(\d{1,12})$/.exec(path);
+  if (m && !/\d$/.test(m[1])) return { route: m[1] + '#' + url.search, n: parseInt(m[2], 10) };
+  if (m) return null; // 13 digits or more
+  m = /^(.*?[?&][^=&]*=)(\d{1,12})(&.*)?$/.exec(url.search);
+  if (!m || /\.[a-z0-9]{1,5}$/i.test(path)) return null;
+  return { route: path + m[1] + '#' + (m[3] || ''), n: parseInt(m[2], 10) };
+}
+
+// Returns the number of records asked for when this request completes a walk, otherwise 0.
+function idWalk(env, visitor, req, url, status) {
+  const size = parseInt(env.ID_WALK || '30', 10);
+  if (!(size >= 10) || req.method !== 'GET' || status >= 400) return 0; // off, or too low to be safe
+  const record = numberedRecord(url);
+  if (!record) return 0;
+  const route = pathHash(record.route);
+  const now = Date.now();
+  let w = walks.get(visitor);
+  if (!w || w.route !== route || now - w.start >= 60000) {
+    w = { route, start: now, seen: new Set() };
+    walks.delete(visitor); // re-insert so the oldest entry is always first
+    walks.set(visitor, w);
+    if (walks.size > BURST_VISITORS) walks.delete(walks.keys().next().value);
+  }
+  w.seen.add(record.n);
+  if (w.seen.size < size) return 0;
+  walks.delete(visitor);
+  if (Math.max(...w.seen) - Math.min(...w.seen) >= size * 2) return 0; // scattered, not a walk
+  if (memoryGet('walked:' + visitor)) return 0; // already counted in the last ten minutes
+  memoryPut('walked:' + visitor, '1', 600);
+  return size;
+}
+
 // A file left on a web server has a date; a page worked out on request has none. Decoys that
 // pose as files (.env, Git files, the dump, JSON) therefore carry a Last-Modified date, about
 // one to two and a half months old, worked out from the secret and the path: the same on every
@@ -956,6 +1054,8 @@ async function guard(req, env, ctx, visitor, ip, path) {
 //    A run of writes answered "not found" is one strike per run.
 //    A run of sign-in requests on the routes the owner lists is one strike per run.
 //    A sign-in request with no browser headers is one strike a minute, if the owner switched it on.
+//    A refused script that comes back as a browser is one strike, at most once in ten minutes.
+//    A walk through numbered records is one strike, at most once in ten minutes.
 async function countStrike(req, env, ctx, visitor, path, status) {
   const url = new URL(req.url);
   const target = decoded(url.pathname + url.search);
@@ -979,7 +1079,10 @@ async function countStrike(req, env, ctx, visitor, path, status) {
   const missed = writeMisses(env, visitor, req.method, status);
   const signIns = loginBurst(env, visitor, req.method, path);
   const bare = bareLogin(req, env, visitor, path);
-  if (!namedTool && !probe && !spoof && !metadata && !refused && !retried && !mix && !missed && !signIns && !bare) return;
+  const switched = disguiseChange(env, visitor, path, ua, status);
+  const walked = idWalk(env, visitor, req, url, status);
+  if (!namedTool && !probe && !spoof && !metadata && !refused && !retried && !mix && !missed && !signIns && !bare &&
+      !switched && !walked) return;
   const k = 'strikes:' + visitor;
   const n = parseInt((await load(env, k)) || '0', 10) + 1;
   const limit = parseInt(env.STRIKE_LIMIT || '3', 10);
@@ -1012,6 +1115,8 @@ async function countStrike(req, env, ctx, visitor, path, status) {
       : missed ? `strikes, the last one ${missed} writes within a minute to paths that are not there`
       : signIns ? `strikes, the last one ${signIns} sign-in requests within a minute`
       : bare ? 'strikes, the last one a sign-in request without any of the headers a browser sends'
+      : switched ? 'strikes, the last one a refused script that came back within a minute calling itself a browser'
+      : walked ? `strikes, the last one ${walked} numbered records in a row on one route within a minute`
       : 'probes for sensitive paths';
     await flag(env, ctx, req, visitor, `${n} ${what}`, 'MEDIUM', block);
   } else {

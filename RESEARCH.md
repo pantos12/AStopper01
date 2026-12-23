@@ -1248,3 +1248,66 @@ What changed because of it:
 - README: one bullet. `wrangler.toml`: one new variable (`LOGIN_BROWSER_ONLY = "off"`); route,
   KV id and secrets untouched. Nothing deployed.
 - Tests: 412 -> 431, all passing (suite run 3 times before the commit).
+
+## 2026-12-23 (twenty-third run, 15:55 UTC)
+
+Eight lookups with Firecrawl (three searches, two X searches, two pages opened, one of them not
+used) for anything since the entry five hours earlier. Both X searches returned no posts (the
+tool samples at most ten, so that is not proof there were none).
+
+What was new:
+
+- **Cloudflare's incident team on a month of AI-driven attacks** (22 December, read in full).
+  The points that matter for a site owner:
+  - Attackers go for the addresses nobody guards: staging and test sites, numbered pull-request
+    preview links, and the default platform address of a site whose custom domain is protected.
+    In the worked example the guarded front door held for hours and the data left through the
+    unguarded twin.
+  - The first phase is the familiar one (over a hundred `.env` variants, Git files, source
+    maps, a made-up path to learn what "not found" looks like), some of it with a user-agent
+    that is just the word "recon".
+  - Agents treat every refusal as a hint. Three short loops are shown: the same request sent
+    again a second later through a relay; a path refused to a Python script asked for again
+    five seconds later with a browser's user-agent, and served; and a write request reshaped
+    step by step (wrong format, wrong structure, server error) across 35 Tor addresses.
+  - Numbered records are walked in order: about 300 session numbers in two minutes in one
+    case, over 7,000 invoices in a day in another.
+  - Advice: block instead of only logging once rules are trusted, put internal and test sites
+    behind a sign-in at the edge, and count requests per sign-in token as well as per address.
+  [Cloudflare](https://blog.cloudflare.com/defending-against-ai-powered-cyber-attacks/)
+- **Vectra's lab run of ARTEX** (search summary only): detection inside a company network
+  (port scans, remote-desktop discovery, identity signals). Nothing a website Worker can use.
+  [Vectra](https://www.vectra.ai/blog/artex-agentic-attack-lab-detections)
+- **Seen again, nothing new:** the ThreatDefence rule collection, the r/cybersecurity thread on
+  not answering 403, and a tracker page on ARTEX (opened, not used). A news item on a security
+  company purchase and an explainer page were not opened. No code, address, domain, link or
+  rule from any source was used; the rate-limiting rule printed in the Cloudflare post was not
+  copied.
+
+What changed because of it:
+
+- **Change of disguise** (new, on by default, `UA_SWITCH`). A request the site refused (401 or
+  403) while the client named itself as a command-line client or attack tool, followed within
+  a minute by a request for the same path from the same address whose user-agent starts with
+  "Mozilla/", is one strike. Choices made:
+  - One strike, at most one in ten minutes per visitor, so it never flags by itself: a
+    developer who tries curl and then opens the page in a browser looks the same.
+  - What the second request is answered does not matter (in the report it was served).
+  - A refusal by Cloudflare itself before the Worker runs is not seen; README says so.
+  - A user-agent that is only the word "recon" joins the self-named tools; longer names that
+    merely contain it do not.
+- **Walks through numbered records** (new, `ID_WALK`, default 30). Thirty different numbers
+  close together (spanning under 60) on one route within a minute, from one visitor, answered
+  by the site, is one strike. Choices made:
+  - The number is the end of the path, or else the first whole-number query value. Paths with
+    a file extension and numbers of 13 digits or more are skipped, so numbered images, video
+    segments and cache-busting timestamps are not counted.
+  - Only answered GET requests: missing numbers are guesses and already belong to the
+    path-guessing check.
+  - One strike in ten minutes at most, so this alone never flags: a search engine or the
+    owner's own export script can walk records too. A slower walk is not seen; README says so.
+  - Memory only, no extra KV write beyond the strike itself.
+- README: two feature bullets and three "cannot do" bullets (the unguarded twin address, slow
+  walks, refusals given by Cloudflare first). `wrangler.toml`: two new variables (`UA_SWITCH`,
+  `ID_WALK`); route, KV id and secrets untouched. Nothing deployed.
+- Tests: 431 -> 478, all passing (suite run 3 times before the commit).

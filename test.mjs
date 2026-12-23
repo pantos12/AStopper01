@@ -1407,4 +1407,176 @@ ok('an allowlisted address may run a scanner', (await call(env, '/', '9.9.9.9'))
   originOverride = null;
 }
 
+// Change of disguise: refused as a script, back within a minute as a browser on the same path.
+{
+  const CURL = 'curl/8.5.0', PY = 'Python-urllib/3.12';
+  const CHROME = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  const as = (e, ip, ua, path = '/staff') => call(e, path, ip, ua ? { headers: { 'user-agent': ua } } : {});
+  const strikes = (e, ip) => parseInt(e.store.get('strikes:' + ip) || '0', 10);
+  const realNow = Date.now;
+  let t = realNow();
+  Date.now = () => t;
+
+  let e = mk('block');
+  await as(e, '80.0.0.1', PY);
+  ok('a refused script alone is not a strike', strikes(e, '80.0.0.1') === 0);
+  t += 5000; await as(e, '80.0.0.1', CHROME);
+  ok('the same path five seconds later as a browser is one strike', strikes(e, '80.0.0.1') === 1);
+  ok('a change of disguise alone does not block', (await as(e, '80.0.0.1', CHROME, '/pricing')).status === 200);
+  t += 5000; await as(e, '80.0.0.1', CURL); t += 5000; await as(e, '80.0.0.1', CHROME);
+  ok('a second change within ten minutes is not counted again', strikes(e, '80.0.0.1') === 1);
+  t += 601000; await as(e, '80.0.0.1', CURL); t += 2000; await as(e, '80.0.0.1', CHROME);
+  ok('after ten minutes it counts again', strikes(e, '80.0.0.1') === 2);
+
+  e = mk('block');
+  await as(e, '80.0.0.2', PY); t += 61000; await as(e, '80.0.0.2', CHROME);
+  ok('a browser more than a minute later is not counted', strikes(e, '80.0.0.2') === 0);
+
+  e = mk('block');
+  await as(e, '80.0.0.3', PY); t += 3000; await as(e, '80.0.0.3', CHROME, '/pricing');
+  ok('a browser on another path is not counted', strikes(e, '80.0.0.3') === 0);
+  t += 3000; await as(e, '80.0.0.3', CHROME);
+  ok('the refused path is still remembered after a visit elsewhere', strikes(e, '80.0.0.3') === 1);
+
+  e = mk('block');
+  await as(e, '80.0.0.4', CURL, '/pricing'); t += 3000; await as(e, '80.0.0.4', CHROME, '/pricing');
+  ok('a script that was not refused, then a browser, is not counted', strikes(e, '80.0.0.4') === 0);
+  await as(e, '80.0.0.5', CURL, '/nothing-here'); t += 3000; await as(e, '80.0.0.5', CHROME, '/nothing-here');
+  ok('a script answered 404, then a browser, is not counted', strikes(e, '80.0.0.5') === 0);
+
+  e = mk('block');
+  await as(e, '80.0.0.6', CHROME); t += 3000; await as(e, '80.0.0.6', 'Mozilla/5.0 (Macintosh) Safari/605.1.15');
+  ok('a refused browser that comes back as another browser is not counted', strikes(e, '80.0.0.6') === 0);
+  await as(e, '80.0.0.7', PY); t += 3000; await as(e, '80.0.0.7', CURL); t += 3000; await as(e, '80.0.0.7', null);
+  ok('a script that comes back as another script, or with no user-agent, is not counted', strikes(e, '80.0.0.7') === 0);
+  await as(e, '80.0.0.8', PY); t += 3000; await as(e, '80.0.0.9', CHROME);
+  ok('refusal and browser are matched per visitor', strikes(e, '80.0.0.8') + strikes(e, '80.0.0.9') === 0);
+
+  e = mk('block'); e.UA_SWITCH = 'off';
+  await as(e, '80.0.0.10', PY); t += 3000; await as(e, '80.0.0.10', CHROME);
+  ok('UA_SWITCH = "off" switches the check off', strikes(e, '80.0.0.10') === 0);
+
+  e = mk('block');
+  await as(e, '9.9.9.9', PY); t += 3000; await as(e, '9.9.9.9', CHROME);
+  ok('an allowlisted address is never counted for a change of disguise', strikes(e, '9.9.9.9') === 0);
+
+  // With other strikes it adds up, and the flag says why.
+  e = mk('block');
+  await as(e, '80.0.0.11', CURL, '/db.sql'); await as(e, '80.0.0.11', CURL, '/phpmyadmin');
+  await as(e, '80.0.0.11', CURL); t += 4000;
+  logged.length = 0;
+  await as(e, '80.0.0.11', CHROME);
+  ok('a change of disguise on top of two other strikes flags the visitor', (await as(e, '80.0.0.11', CHROME, '/pricing')).status === 403);
+  const ev = logged.find(l => l.visitor === '80.0.0.11' && l.event === 'flag');
+  ok('the flag says why', !!ev && /refused script that came back within a minute calling itself a browser/.test(ev.reason));
+
+  e = mk('shadow');
+  await as(e, '80.0.0.12', PY); t += 3000;
+  ok('shadow mode passes the browser request through', (await as(e, '80.0.0.12', CHROME)).status === 403 && strikes(e, '80.0.0.12') === 1);
+
+  // The user-agent that is the single word "recon".
+  e = mk('block');
+  for (let i = 0; i < 3; i++) await as(e, '80.0.1.1', 'recon', '/pricing');
+  ok('3 requests from a client that calls itself "recon" flag the visitor', (await call(e, '/', '80.0.1.1')).status === 403);
+  for (let i = 0; i < 5; i++) await as(e, '80.0.1.2', 'Reconcile/2.0 (+https://shop.example)', '/pricing');
+  for (let i = 0; i < 5; i++) await as(e, '80.0.1.3', 'Mozilla/5.0 (X11; Linux x86_64) ReconTool', '/pricing');
+  ok('a longer name that only contains "recon" is not counted', strikes(e, '80.0.1.2') + strikes(e, '80.0.1.3') === 0);
+  Date.now = realNow;
+}
+
+// Walks through numbered records: many numbers in a row on one route within a minute.
+{
+  const strikes = (e, ip) => parseInt(e.store.get('strikes:' + ip) || '0', 10);
+  const walk = async (e, ip, numbers, to = n => '/invoice/' + n, init) => {
+    for (const n of numbers) await call(e, to(n), ip, init);
+  };
+  const range = (from, count, step = 1) => Array.from({ length: count }, (_, i) => from + i * step);
+  // The test origin answers 404 for unknown paths; here the numbered routes exist.
+  originOverride = p => /^\/(invoice|sessions|doc|api\/items|img|video|feed)\b/.test(p) ? new Response('record', { status: 200 }) : null;
+
+  let e = mk('block');
+  await walk(e, '81.0.0.1', range(1, 29));
+  ok('29 numbered records in a row is under the threshold', strikes(e, '81.0.0.1') === 0);
+  await walk(e, '81.0.0.1', [30]);
+  ok('30 numbered records in a row within a minute is one strike', strikes(e, '81.0.0.1') === 1);
+  ok('a walk alone does not block', (await call(e, '/pricing', '81.0.0.1')).status === 200);
+  await walk(e, '81.0.0.1', range(31, 200));
+  ok('a longer walk within ten minutes is not counted again', strikes(e, '81.0.0.1') === 1);
+  ok('still not blocked after a long walk', (await call(e, '/pricing', '81.0.0.1')).status === 200);
+
+  e = mk('block');
+  await walk(e, '81.0.0.2', range(1, 40), n => '/doc?invoice=' + n);
+  ok('numbers in a query value count the same way', strikes(e, '81.0.0.2') === 1);
+  await walk(e, '81.0.0.3', range(0, 40), n => '/sessions/session-' + String(n).padStart(12, '0'));
+  ok('zero-padded numbers at the end of a name count', strikes(e, '81.0.0.3') === 1);
+  await walk(e, '81.0.0.4', range(40, 40).reverse());
+  ok('a walk downwards counts', strikes(e, '81.0.0.4') === 1);
+  await walk(e, '81.0.0.5', [...range(2, 20, 2), ...range(1, 20, 2)]);
+  ok('a walk out of order counts', strikes(e, '81.0.0.5') === 1);
+  await walk(e, '81.0.0.6', range(1, 40), n => '/api/items?page=' + n + '&size=50');
+  ok('another value after the number does not hide the walk', strikes(e, '81.0.0.6') === 1);
+
+  e = mk('block');
+  await walk(e, '81.0.1.1', range(1000, 40, 97));
+  ok('40 records scattered over thousands are not a walk', strikes(e, '81.0.1.1') === 0);
+  await walk(e, '81.0.1.2', [...range(1, 20), ...range(1, 20), ...range(1, 20)]);
+  ok('the same 20 records asked for again and again are not a walk', strikes(e, '81.0.1.2') === 0);
+  await walk(e, '81.0.1.3', range(1, 60), n => '/img/' + n + '.jpg');
+  await walk(e, '81.0.1.3', range(1, 60), n => '/video/seg-' + n + '.ts');
+  await walk(e, '81.0.1.3', range(1, 60), n => '/img/photo.jpg?v=' + n);
+  ok('numbered files with an extension are not counted', strikes(e, '81.0.1.3') === 0);
+  await walk(e, '81.0.1.4', range(1766500000000, 60), n => '/feed?_=' + n);
+  await walk(e, '81.0.1.4', range(1766500000000, 60), n => '/feed/' + n);
+  ok('13-digit numbers (timestamps) are not counted', strikes(e, '81.0.1.4') === 0);
+  await walk(e, '81.0.1.5', range(1, 60), n => '/invoice/' + n, { method: 'POST' });
+  ok('only GET requests are counted', strikes(e, '81.0.1.5') === 0);
+  for (let i = 1; i <= 25; i++) { await call(e, '/invoice/' + i, '81.0.1.6'); await call(e, '/doc?invoice=' + i, '81.0.1.6'); }
+  ok('numbers are counted per route, not across routes', strikes(e, '81.0.1.6') === 0);
+  for (let i = 1; i <= 40; i++) await call(e, '/invoice/' + i, '81.0.1.' + (10 + i % 2));
+  ok('numbers are counted per visitor, not together', strikes(e, '81.0.1.10') + strikes(e, '81.0.1.11') === 0);
+  for (let i = 1; i <= 40; i++) { await call(e, '/invoice/' + i, '81.0.1.12'); await call(e, '/pricing', '81.0.1.12'); await call(e, '/img/logo.png', '81.0.1.12'); }
+  ok('ordinary requests in between do not hide a walk', strikes(e, '81.0.1.12') === 1);
+
+  e = mk('block');
+  const before = e.puts;
+  await walk(e, '81.0.2.1', range(1, 49), n => '/missing-record/' + n);
+  ok('numbers that are not there are left to the path-guessing check', strikes(e, '81.0.2.1') === 0 && e.puts === before);
+
+  e = mk('block');
+  const realNow = Date.now;
+  let t = realNow();
+  Date.now = () => t;
+  for (let i = 1; i <= 60; i++) { t += 3000; await call(e, '/invoice/' + i, '81.0.3.1'); }
+  ok('the same walk at 20 records a minute is not counted', strikes(e, '81.0.3.1') === 0);
+  Date.now = realNow;
+
+  e = mk('block'); e.ID_WALK = '0';
+  await walk(e, '81.0.4.1', range(1, 100));
+  ok('ID_WALK = "0" switches the check off', strikes(e, '81.0.4.1') === 0);
+  e = mk('block'); e.ID_WALK = '5';
+  await walk(e, '81.0.4.2', range(1, 100));
+  ok('a value under 10 counts as off', strikes(e, '81.0.4.2') === 0);
+  e = mk('block'); e.ID_WALK = '12';
+  await walk(e, '81.0.4.3', range(1, 12));
+  ok('ID_WALK sets the number', strikes(e, '81.0.4.3') === 1);
+
+  e = mk('block');
+  await walk(e, '9.9.9.9', range(1, 100));
+  ok('an allowlisted address is never counted for a walk', strikes(e, '9.9.9.9') === 0);
+
+  // With other strikes it adds up, and the flag says why.
+  e = mk('block');
+  await call(e, '/db.sql', '81.0.5.1'); await call(e, '/phpmyadmin', '81.0.5.1');
+  logged.length = 0;
+  await walk(e, '81.0.5.1', range(1, 30));
+  ok('a walk on top of two other strikes flags the visitor', (await call(e, '/pricing', '81.0.5.1')).status === 403);
+  const ev = logged.find(l => l.visitor === '81.0.5.1' && l.event === 'flag');
+  ok('the flag says how many records', !!ev && /30 numbered records in a row on one route within a minute/.test(ev.reason));
+
+  e = mk('shadow');
+  await walk(e, '81.0.6.1', range(1, 30));
+  ok('shadow mode counts the walk and keeps answering', strikes(e, '81.0.6.1') === 1 && (await call(e, '/invoice/31', '81.0.6.1')).status === 200);
+  originOverride = null;
+}
+
 process.exit(fail ? 1 : 0);

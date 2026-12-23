@@ -35,4 +35,7 @@ LOGIN_PATHS = ""              # your sign-in, password-reset or token routes, e.
 LOGIN_BURST = "30"            # POST requests one visitor may send to LOGIN_PATHS in a minute; reaching it is one strike. "0" switches it off; values under 10 count as off
 LOGIN_BROWSER_ONLY = "off"    # "on" only if nothing but browsers uses your sign-in form: a POST to LOGIN_PATHS without any browser header (language, Sec-Fetch) is then one strike, at most one a minute. Leave "off" if a mobile app or an API client signs in
 
+UA_SWITCH = "on"              # one strike (never a flag by itself, at most one in ten minutes) when a request your site refused to a script (curl, Python and so on) comes back within a minute for the same path calling itself a browser; "off" switches it off
+ID_WALK = "30"                # different record numbers in a row (/invoice/1, /invoice/2 ... or ?invoice=1, 2 ...) one visitor may fetch on one route in a minute; reaching it is one strike, at most one in ten minutes. "0" switches it off; values under 10 count as off
+
 # Secret, set once with hidden input:  npx wrangler secret put HONEY_SECRET
