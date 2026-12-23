@@ -33,5 +33,6 @@ CLIENT_MIX = "on"             # one strike (never a flag by itself) when one add
 WRITE_MISSES = "60"           # POST, PUT, PATCH or DELETE requests one visitor may send in a minute that are answered 404 or 405; reaching it is one strike. "0" switches it off; values under 10 count as off
 LOGIN_PATHS = ""              # your sign-in, password-reset or token routes, e.g. "/login,/api/auth/*"; empty switches the sign-in check off
 LOGIN_BURST = "30"            # POST requests one visitor may send to LOGIN_PATHS in a minute; reaching it is one strike. "0" switches it off; values under 10 count as off
+LOGIN_BROWSER_ONLY = "off"    # "on" only if nothing but browsers uses your sign-in form: a POST to LOGIN_PATHS without any browser header (language, Sec-Fetch) is then one strike, at most one a minute. Leave "off" if a mobile app or an API client signs in
 
 # Secret, set once with hidden input:  npx wrangler secret put HONEY_SECRET

@@ -1347,4 +1347,64 @@ ok('an allowlisted address may run a scanner', (await call(env, '/', '9.9.9.9'))
   ok('other actuator paths are not decoys', (await call(mk('block'), '/actuator/health', '74.0.3.1')).status === 404);
 }
 
+// Sign-in without browser signs (LOGIN_BROWSER_ONLY), off unless the owner switches it on
+{
+  const strikes = (e, ip) => parseInt(e.store.get('strikes:' + ip) || '0', 10);
+  const post = (e, ip, headers = {}, path = '/login', method = 'POST') =>
+    call(e, path, ip, { method, body: method === 'POST' ? 'user=a&pass=b' : undefined, headers });
+  originOverride = p => /^\/(login|api\/auth)/.test(p) ? new Response('wrong password', { status: 200 }) : null;
+  const realNow = Date.now;
+  let t = realNow();
+  Date.now = () => t;
+
+  let e = mk('block'); e.LOGIN_PATHS = '/login';
+  for (let i = 0; i < 5; i++) { t += 61000; await post(e, '75.0.0.1'); }
+  ok('LOGIN_BROWSER_ONLY unset: a bare sign-in is never a strike', strikes(e, '75.0.0.1') === 0);
+  e.LOGIN_BROWSER_ONLY = 'off';
+  for (let i = 0; i < 5; i++) { t += 61000; await post(e, '75.0.0.1'); }
+  ok('LOGIN_BROWSER_ONLY = "off": a bare sign-in is never a strike', strikes(e, '75.0.0.1') === 0);
+  e = mk('block'); e.LOGIN_BROWSER_ONLY = 'on';
+  for (let i = 0; i < 5; i++) { t += 61000; await post(e, '75.0.0.2'); }
+  ok('without LOGIN_PATHS the switch does nothing', strikes(e, '75.0.0.2') === 0);
+
+  e = mk('block'); e.LOGIN_PATHS = '/login, /api/auth/*'; e.LOGIN_BROWSER_ONLY = 'On';
+  t += 61000;
+  const before = originCalls;
+  ok('a bare sign-in still reaches the site', (await post(e, '75.0.1.1')).status === 200 && originCalls - before === 1);
+  ok('a sign-in with no browser header is one strike', strikes(e, '75.0.1.1') === 1);
+  for (let i = 0; i < 20; i++) { t += 1000; await post(e, '75.0.1.1'); }
+  ok('more of them within the same minute add no strike', strikes(e, '75.0.1.1') === 1);
+  t += 61000; await post(e, '75.0.1.1', {}, '/api/auth/token');
+  ok('a minute later, on a route under a listed prefix, is a second strike', strikes(e, '75.0.1.1') === 2);
+  ok('two strikes do not block', (await call(e, '/pricing', '75.0.1.1')).status === 200);
+  logged.length = 0;
+  t += 61000; await post(e, '75.0.1.1');
+  ok('a third minute of it flags the visitor', (await call(e, '/pricing', '75.0.1.1')).status === 403);
+  const ev = logged.find(l => l.visitor === '75.0.1.1' && l.event === 'flag');
+  ok('the flag says why', !!ev && /sign-in request without any of the headers a browser sends/.test(ev.reason));
+
+  for (let i = 0; i < 5; i++) { t += 61000; await post(e, '75.0.2.1', { 'accept-language': 'de-CH,de;q=0.9' }); }
+  ok('a sign-in with a language header is not counted', strikes(e, '75.0.2.1') === 0);
+  for (let i = 0; i < 5; i++) { t += 61000; await post(e, '75.0.2.2', { 'sec-fetch-site': 'same-origin' }); }
+  ok('a sign-in with a fetch-metadata header is not counted', strikes(e, '75.0.2.2') === 0);
+  for (let i = 0; i < 5; i++) { t += 61000; await post(e, '75.0.2.3', { 'sec-fetch-mode': 'navigate' }); }
+  ok('any one of the fetch-metadata headers is enough', strikes(e, '75.0.2.3') === 0);
+  for (let i = 0; i < 5; i++) { t += 61000; await post(e, '75.0.2.4', {}, '/login', 'GET'); }
+  ok('loading the sign-in page without browser headers is not counted', strikes(e, '75.0.2.4') === 0);
+  for (let i = 0; i < 5; i++) { t += 61000; await post(e, '75.0.2.5', {}, '/pricing'); }
+  ok('a bare POST to a route that is not listed is not counted', strikes(e, '75.0.2.5') === 0);
+  for (let i = 0; i < 5; i++) { t += 61000; await post(e, '9.9.9.9'); }
+  ok('an allowlisted address is never counted for bare sign-ins', strikes(e, '9.9.9.9') === 0);
+  t += 61000; await post(e, '75.0.2.6'); await post(e, '75.0.2.7');
+  ok('the one-a-minute limit is per visitor', strikes(e, '75.0.2.6') === 1 && strikes(e, '75.0.2.7') === 1);
+
+  e = mk('shadow'); e.LOGIN_PATHS = '/login'; e.LOGIN_BROWSER_ONLY = 'on';
+  for (let i = 0; i < 3; i++) { t += 61000; await post(e, '75.0.3.1'); }
+  ok('shadow mode flags repeated bare sign-ins', e.store.has('block:75.0.3.1'));
+  t += 61000;
+  ok('shadow mode still lets the sign-in through', (await post(e, '75.0.3.1')).status === 200);
+  Date.now = realNow;
+  originOverride = null;
+}
+
 process.exit(fail ? 1 : 0);

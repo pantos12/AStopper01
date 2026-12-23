@@ -89,6 +89,10 @@ One or two items are taken per automatic run, top first unless research says oth
       default names (2026-12-23, twenty-first run; source: Dynatrace).
 - [x] Decoy Java settings listing on `/actuator/env` with per-visitor bait (2026-12-23,
       twenty-first run; source: InTheCyber honeypot write-up).
+- [x] Sign-in without browser signs: opt-in strike (`LOGIN_BROWSER_ONLY = "on"`) for a POST to
+      a route in `LOGIN_PATHS` with no language and no fetch-metadata header, at most one a
+      minute per visitor (2026-12-23, twenty-second run; source: Arkose Labs, logged on the
+      twenty-first run).
 
 ## Open
 
@@ -359,9 +363,17 @@ One or two items are taken per automatic run, top first unless research says oth
 - [ ] Probe names in request bodies: accounts created as `ArtexProbe...` are only seen when
       the name is in the URL; bodies are not read for names. Reading sign-up bodies would need
       the owner to list the sign-up route. (Source: Dynatrace.)
-- [ ] Sign-in without browser signs: a POST to a route in `LOGIN_PATHS` that lacks the headers
-      every browser sends (language, fetch metadata) as an extra signal. A mobile app or an
-      API client looks the same, so opt-in at most. (Source: Arkose Labs, 2026-12-03.)
+- [ ] Bare sign-in follow-ups. Decisions for Djuro: whether to switch `LOGIN_BROWSER_ONLY`
+      on (only if nothing but browsers uses his sign-in form; it needs `LOGIN_PATHS` filled in
+      first), and whether one strike a minute is the right pace. Not done: judging header
+      values (a tool that adds any language header passes); the same check on sign-up routes.
+      (2026-12-23, twenty-second run; source: Arkose Labs.)
+- [ ] Automatic blocking can hurt the owner: one write-up on automated containment gives the
+      usual failure as a rule that blocks the office's shared address on a Monday morning.
+      AStopper01 already keeps blocks short and has `ALLOW_IPS`; still open is a README line
+      telling the owner to put the office and monitoring addresses there before leaving
+      shadow mode. Related to the "pass for the owner's own scanners" item. (Source: Medium,
+      R. B. Monteiro, 2026-12-23; opening section only, the rest is behind a paywall.)
 - [ ] Pass for the owner's own scanners: a signed header that expires, instead of `ALLOW_IPS`
       only. Adds a secret to manage; decision for Djuro. (Source: Escape, clewless.)
 - [ ] Decoy entries in the site's API description, covered by the "Honey hints follow-ups"

@@ -38,6 +38,9 @@
 //      and the settings files of AI coding tools (/.mcp.json and the like).
 //  16. Notices password guessing on the sign-in routes you list (LOGIN_PATHS): 30 sign-in
 //      requests from one visitor within a minute count as one strike. Off until you list routes.
+//  17. Optionally (LOGIN_BROWSER_ONLY = "on") notices a sign-in request that carries none of the
+//      headers a browser always sends. One strike a minute at most. For sites whose sign-in
+//      form is only ever used from a browser; leave it off if an app or an API client signs in.
 //
 // Bindings: GUARD (KV namespace). Secret: HONEY_SECRET. Vars: see wrangler.toml.
 
@@ -827,6 +830,34 @@ function loginBurst(env, visitor, method, path) {
   return size;
 }
 
+// ---- Sign-in without browser signs --------------------------------------------------------------
+// Tools that guess passwords were seen dropping the disguise of a browser altogether: plain
+// scripts that send a sign-in form without the headers every browser adds by itself. Here that
+// means a POST to a route in LOGIN_PATHS with no Accept-Language and no Sec-Fetch-* header at
+// all (current browsers send both; older ones still send the language). A mobile app, a
+// command-line client or another service signing in looks exactly the same, so this is OFF
+// unless the owner sets LOGIN_BROWSER_ONLY = "on", which says "only browsers use my sign-in
+// form". Even then it is one strike, and at most one a minute per visitor, so it takes three
+// separate minutes of it within ten (or other strikes) to flag: a person whose privacy tool
+// strips headers and who signs in once is never flagged. Header values are not judged, only
+// whether any is there; the body is never read. Kept in this instance's memory only.
+const bareLogins = new Map(); // visitor -> time of the last strike for this
+
+function bareLogin(req, env, visitor, path) {
+  if (req.method !== 'POST' || !env.LOGIN_PATHS) return false;
+  if ((env.LOGIN_BROWSER_ONLY || 'off').toLowerCase() !== 'on') return false;
+  if (!inPathList(env.LOGIN_PATHS, path)) return false;
+  const h = req.headers;
+  if (h.get('accept-language') || h.get('sec-fetch-site') || h.get('sec-fetch-mode') || h.get('sec-fetch-dest')) return false;
+  const now = Date.now();
+  const last = bareLogins.get(visitor);
+  if (last && now - last < 60000) return false;
+  bareLogins.delete(visitor); // re-insert so the oldest entry is always first
+  bareLogins.set(visitor, now);
+  if (bareLogins.size > BURST_VISITORS) bareLogins.delete(bareLogins.keys().next().value);
+  return true;
+}
+
 // A file left on a web server has a date; a page worked out on request has none. Decoys that
 // pose as files (.env, Git files, the dump, JSON) therefore carry a Last-Modified date, about
 // one to two and a half months old, worked out from the secret and the path: the same on every
@@ -924,6 +955,7 @@ async function guard(req, env, ctx, visitor, ip, path) {
 //    A mix of client kinds from one address is one strike, at most once in ten minutes.
 //    A run of writes answered "not found" is one strike per run.
 //    A run of sign-in requests on the routes the owner lists is one strike per run.
+//    A sign-in request with no browser headers is one strike a minute, if the owner switched it on.
 async function countStrike(req, env, ctx, visitor, path, status) {
   const url = new URL(req.url);
   const target = decoded(url.pathname + url.search);
@@ -946,7 +978,8 @@ async function countStrike(req, env, ctx, visitor, path, status) {
   const mix = clientMix(env, visitor, ua);
   const missed = writeMisses(env, visitor, req.method, status);
   const signIns = loginBurst(env, visitor, req.method, path);
-  if (!namedTool && !probe && !spoof && !metadata && !refused && !retried && !mix && !missed && !signIns) return;
+  const bare = bareLogin(req, env, visitor, path);
+  if (!namedTool && !probe && !spoof && !metadata && !refused && !retried && !mix && !missed && !signIns && !bare) return;
   const k = 'strikes:' + visitor;
   const n = parseInt((await load(env, k)) || '0', 10) + 1;
   const limit = parseInt(env.STRIKE_LIMIT || '3', 10);
@@ -978,6 +1011,7 @@ async function countStrike(req, env, ctx, visitor, path, status) {
       : mix ? `strikes, the last one ${mix.length} kinds of command-line client (${mix.join(', ')}) from one address within a minute`
       : missed ? `strikes, the last one ${missed} writes within a minute to paths that are not there`
       : signIns ? `strikes, the last one ${signIns} sign-in requests within a minute`
+      : bare ? 'strikes, the last one a sign-in request without any of the headers a browser sends'
       : 'probes for sensitive paths';
     await flag(env, ctx, req, visitor, `${n} ${what}`, 'MEDIUM', block);
   } else {

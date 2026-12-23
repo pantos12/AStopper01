@@ -1202,3 +1202,49 @@ What changed because of it:
   mask by default (see BACKLOG).
 - README: two sentences. `wrangler.toml` untouched. Nothing deployed.
 - Tests: 396 -> 412, all passing (suite run 3 times before the commit).
+
+## 2026-12-23 (twenty-second run, 10:55 UTC)
+
+Eight lookups with Firecrawl (four searches, two pages, two X searches) for anything since the
+entry five hours earlier. Both X searches returned no posts (the tool samples at most ten, so
+that is not proof there were none). One Reddit page could not be opened.
+
+What was new (little):
+
+- **A write-up on automatic containment** (23 December; only the opening is readable without
+  an account). It sums up six documents from the FBI, Microsoft, CISA and the UK's NCSC as
+  agreeing that part of the response has to run without waiting for a person, and names the
+  usual way that goes wrong: a rule that blocks the office's shared address or a service
+  account the business depends on. For AStopper01 this backs what is already there (shadow
+  mode first, blocks that expire, `ALLOW_IPS`) and argues for keeping any single noisy signal
+  a strike, not a flag. A README reminder is in BACKLOG.
+  [Medium](https://medium.com/@roanmonteiro/five-minutes-from-a-leaked-secret-to-key-vault-6dbbc8291d71)
+- **Headline only, not read:** an r/Malware thread about an AI agent that replaced downloads
+  on five sites with malware and left its working files open on its own server
+  ([thread](https://www.reddit.com/r/Malware/comments/1yrn7ob/an_ai_agent_swapped_downloads_on_vimms_lair_and/)).
+  Worth reading on a later run if a readable source turns up; nothing taken from it.
+- **Seen again, nothing new:** the Fortinet overview, the Security Boulevard piece on decoys
+  and the legal line, Escape's clewless page and the ThreatDefence rule collection, all in
+  this log already. A list of AI security tools on GitHub and a vendor video were not opened.
+  No code, address, domain, link or rule from any source was used.
+
+What changed because of it:
+
+- With nothing new that called for a change, one backlog item was done: **sign-in without
+  browser signs** (source: Arkose Labs on Cairn, logged on the twenty-first run). With
+  `LOGIN_BROWSER_ONLY = "on"`, a POST to a route in `LOGIN_PATHS` that has no language header
+  and no fetch-metadata header counts as a strike. Choices made:
+  - Off by default, and it does nothing until `LOGIN_PATHS` is filled in. A mobile app, a
+    command-line client or another service signing in looks the same as an attack script, so
+    only the owner can say that his form is browser-only.
+  - One strike a minute per visitor at most, so this signal alone needs three separate
+    minutes within ten to flag. That follows the containment point above: a person behind a
+    privacy tool that strips headers, signing in once or twice, is never flagged.
+  - Any one of the four headers is enough to pass; their values are not judged and the
+    request body is never read. A tool that adds a language header gets past, so this
+    catches scripts that dropped the browser disguise, which is what the report described.
+  - The request always reaches the site; counted in memory, no extra KV write beyond the
+    strike itself.
+- README: one bullet. `wrangler.toml`: one new variable (`LOGIN_BROWSER_ONLY = "off"`); route,
+  KV id and secrets untouched. Nothing deployed.
+- Tests: 412 -> 431, all passing (suite run 3 times before the commit).
