@@ -838,6 +838,37 @@ function writeMisses(env, visitor, method, status) {
   return size;
 }
 
+// ---- Every write method on one path -------------------------------------------------------------
+// An agent that has read a route and wants to change what is behind it tries the write methods
+// one after another on the same path (POST, then PUT, PATCH, DELETE), although each answer is
+// "not found" or "method not allowed". A person's broken form repeats ONE method; a client
+// built for the site does not send three kinds of write to a path that takes none. Three
+// different write methods from one visitor on one path within a minute, each answered 404 or
+// 405, count as ONE strike, at most once in ten minutes, so this never flags anyone by itself.
+// OPTIONS is not counted: browsers send it on their own before a cross-site request.
+// METHOD_SWEEP = "off" switches it off. Counted in this Worker instance's memory only.
+const sweeps = new Map(); // visitor -> { start, path, methods }
+
+// Returns the methods tried (sorted) when this request completes a sweep, otherwise null.
+function methodSweep(env, visitor, method, path, status) {
+  if ((env.METHOD_SWEEP || 'on').toLowerCase() === 'off') return null;
+  if (!WRITE_METHODS.has(method) || (status !== 404 && status !== 405)) return null;
+  const now = Date.now();
+  let s = sweeps.get(visitor);
+  if (!s || s.path !== path || now - s.start >= 60000) {
+    s = { start: now, path, methods: new Set() };
+    sweeps.delete(visitor); // re-insert so the oldest entry is always first
+    sweeps.set(visitor, s);
+    if (sweeps.size > BURST_VISITORS) sweeps.delete(sweeps.keys().next().value);
+  }
+  s.methods.add(method);
+  if (s.methods.size < 3) return null;
+  sweeps.delete(visitor);
+  if (memoryGet('swept:' + visitor)) return null; // already counted in the last ten minutes
+  memoryPut('swept:' + visitor, '1', 600);
+  return [...s.methods].sort();
+}
+
 // ---- Sign-in bursts ----------------------------------------------------------------------------
 // Password guessing arrives as ordinary sign-in requests: one address was seen sending over a
 // million to a single sign-in URL within an hour, each one harmless on its own. Only the owner
@@ -1119,6 +1150,7 @@ async function guard(req, env, ctx, visitor, ip, path) {
 //    A burst of guessed paths flags at once, without strikes.
 //    A mix of client kinds from one address is one strike, at most once in ten minutes.
 //    A run of writes answered "not found" is one strike per run.
+//    Three different write methods refused on one path is one strike, at most once in ten minutes.
 //    A run of sign-in requests on the routes the owner lists is one strike per run.
 //    A sign-in request with no browser headers is one strike a minute, if the owner switched it on.
 //    A refused script that comes back as a browser is one strike, at most once in ten minutes.
@@ -1146,13 +1178,14 @@ async function countStrike(req, env, ctx, visitor, path, status) {
   }
   const mix = clientMix(env, visitor, ua);
   const missed = writeMisses(env, visitor, req.method, status);
+  const swept = methodSweep(env, visitor, req.method, path, status);
   const signIns = loginBurst(env, visitor, req.method, path);
   const bare = bareLogin(req, env, visitor, path);
   const switched = disguiseChange(env, visitor, path, ua, status);
   const walked = idWalk(env, visitor, req, url, status);
   const bulk = bulkReads(env, visitor, req.method, path, status);
   if (!namedTool && !probe && !spoof && !metadata && !refused && !retried && !mix && !missed && !signIns && !bare &&
-      !switched && !walked && !bulk) return;
+      !switched && !walked && !bulk && !swept) return;
   const k = 'strikes:' + visitor;
   const n = parseInt((await load(env, k)) || '0', 10) + 1;
   const limit = parseInt(env.STRIKE_LIMIT || '3', 10);
@@ -1183,6 +1216,7 @@ async function countStrike(req, env, ctx, visitor, path, status) {
       : retried ? 'strikes, the last one a changed retry after an error on a route marked sensitive'
       : mix ? `strikes, the last one ${mix.length} kinds of command-line client (${mix.join(', ')}) from one address within a minute`
       : missed ? `strikes, the last one ${missed} writes within a minute to paths that are not there`
+      : swept ? `strikes, the last one ${swept.length} write methods (${swept.join(', ')}) tried on one path that takes none`
       : signIns ? `strikes, the last one ${signIns} sign-in requests within a minute`
       : bare ? 'strikes, the last one a sign-in request without any of the headers a browser sends'
       : switched ? 'strikes, the last one a refused script that came back within a minute calling itself a browser'

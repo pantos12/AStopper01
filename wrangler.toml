@@ -31,6 +31,7 @@ BLOCK_STATUS = "403"          # what block mode answers: "403" Forbidden, or "40
 BURST_PATHS = "50"            # different paths one visitor may ask for in a minute; at that number, if four in five were refused or missing, the visitor is flagged. "0" switches it off; values under 10 are ignored
 CLIENT_MIX = "on"             # one strike (never a flag by itself) when one address makes 20 requests in a minute as three or more kinds of command-line client; "off" switches it off
 WRITE_MISSES = "60"           # POST, PUT, PATCH or DELETE requests one visitor may send in a minute that are answered 404 or 405; reaching it is one strike. "0" switches it off; values under 10 count as off
+METHOD_SWEEP = "on"           # one strike (never a flag by itself, at most one in ten minutes) when one visitor tries three different write methods (POST, PUT, PATCH, DELETE) on one path within a minute and each is answered 404 or 405; "off" switches it off
 LOGIN_PATHS = ""              # your sign-in, password-reset or token routes, e.g. "/login,/api/auth/*"; empty switches the sign-in check off
 LOGIN_BURST = "30"            # POST requests one visitor may send to LOGIN_PATHS in a minute; reaching it is one strike. "0" switches it off; values under 10 count as off
 LOGIN_BROWSER_ONLY = "off"    # "on" only if nothing but browsers uses your sign-in form: a POST to LOGIN_PATHS without any browser header (language, Sec-Fetch) is then one strike, at most one a minute. Leave "off" if a mobile app or an API client signs in

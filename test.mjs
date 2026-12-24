@@ -1193,7 +1193,7 @@ ok('an allowlisted address may run a scanner', (await call(env, '/', '9.9.9.9'))
   const send = async (e, ip, n, method = 'POST', path = '/api/upload') => {
     for (let i = 0; i < n; i++) await call(e, path, ip, { method });
   };
-  let e = mk('block');
+  let e = mk('block'); e.METHOD_SWEEP = 'off'; // this visitor uses three methods on one path; tested below
   await send(e, '63.0.0.1', 59);
   ok('59 writes to a missing path in a minute are not a strike', strikes(e, '63.0.0.1') === 0);
   await send(e, '63.0.0.1', 1);
@@ -1794,6 +1794,61 @@ ok('an allowlisted address may run a scanner', (await call(env, '/', '9.9.9.9'))
   await read(e, '9.9.9.9', 300);
   ok('an allowlisted address is never counted for bulk reads', strikes(e, '9.9.9.9') === 0 && !e.store.has('block:9.9.9.9'));
   originOverride = null;
+}
+
+// Every write method on one path: three different ones answered 404 or 405 within a minute is
+// one strike, at most once in ten minutes, never a flag by itself.
+{
+  const strikes = (e, ip) => parseInt(e.store.get('strikes:' + ip) || '0', 10);
+  const w = (e, ip, method, path = '/api/items/7') => call(e, path, ip, { method });
+  let e = mk('block');
+  await w(e, '90.0.0.1', 'POST'); await w(e, '90.0.0.1', 'PUT');
+  ok('two write methods on a missing path are not a strike', strikes(e, '90.0.0.1') === 0);
+  await w(e, '90.0.0.1', 'PUT'); await w(e, '90.0.0.1', 'POST');
+  ok('repeating the same two is not a strike', strikes(e, '90.0.0.1') === 0);
+  await w(e, '90.0.0.1', 'DELETE');
+  ok('a third write method on the same path is one strike', strikes(e, '90.0.0.1') === 1);
+  for (const m of ['POST', 'PUT', 'PATCH', 'DELETE']) await w(e, '90.0.0.1', m, '/api/items/8');
+  ok('a second sweep within ten minutes is not counted again', strikes(e, '90.0.0.1') === 1);
+  ok('a sweep alone does not block', (await call(e, '/pricing', '90.0.0.1')).status === 200);
+
+  await w(e, '90.0.0.2', 'POST', '/a'); await w(e, '90.0.0.2', 'PUT', '/b'); await w(e, '90.0.0.2', 'DELETE', '/c');
+  ok('three methods on three different paths are not a sweep', strikes(e, '90.0.0.2') === 0);
+  for (const m of ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT']) await w(e, '90.0.0.3', m);
+  ok('GET, HEAD and OPTIONS are not counted as write methods', strikes(e, '90.0.0.3') === 0);
+  for (const m of ['POST', 'PUT', 'PATCH', 'DELETE']) await w(e, '90.0.0.4', m, '/pricing');
+  ok('writes the site accepts are not a sweep', strikes(e, '90.0.0.4') === 0);
+  originOverride = p => p === '/api/readonly' ? new Response('no', { status: 405 }) : null;
+  for (const m of ['POST', 'PATCH', 'DELETE']) await w(e, '90.0.0.5', m, '/api/readonly');
+  originOverride = null;
+  ok('methods answered 405 are counted too', strikes(e, '90.0.0.5') === 1);
+  for (const m of ['POST', 'PUT', 'PATCH', 'DELETE']) await w(e, '9.9.9.9', m);
+  ok('an allowlisted address is never counted for a sweep', strikes(e, '9.9.9.9') === 0);
+
+  e = mk('block'); e.METHOD_SWEEP = 'off';
+  for (const m of ['POST', 'PUT', 'PATCH', 'DELETE']) await w(e, '90.0.0.6', m);
+  ok('METHOD_SWEEP = "off" switches the check off', strikes(e, '90.0.0.6') === 0);
+
+  // With two earlier strikes the sweep completes the flag, and the flag names the methods.
+  e = mk('block');
+  await call(e, '/.svn/entries', '90.0.0.7'); await call(e, '/db.sql', '90.0.0.7');
+  logged.length = 0;
+  for (const m of ['PUT', 'PATCH', 'DELETE']) await w(e, '90.0.0.7', m);
+  ok('two probes and a sweep flag the visitor', (await call(e, '/pricing', '90.0.0.7')).status === 403);
+  const ev = logged.find(l => l.visitor === '90.0.0.7' && l.event === 'flag');
+  ok('the flag names the methods', !!ev && /3 write methods \(DELETE, PATCH, PUT\) tried on one path/.test(ev.reason));
+
+  // The window is one minute.
+  const realNow = Date.now;
+  try {
+    e = mk('block');
+    let t = realNow();
+    Date.now = () => t;
+    await w(e, '90.0.0.8', 'POST'); await w(e, '90.0.0.8', 'PUT');
+    t += 61000;
+    await w(e, '90.0.0.8', 'DELETE');
+    ok('a third method more than a minute later is not a sweep', strikes(e, '90.0.0.8') === 0);
+  } finally { Date.now = realNow; }
 }
 
 process.exit(fail ? 1 : 0);

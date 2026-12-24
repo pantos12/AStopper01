@@ -117,6 +117,10 @@ One or two items are taken per automatic run, top first unless research says oth
       on the routes in `SENSITIVE_PATHS` is one strike, at most one in ten minutes
       (`SENSITIVE_READS`; 2026-12-24, twenty-sixth run; source: Microsoft "Behind the prompts",
       see RESEARCH.md).
+- [x] Every write method on one path: three different ones out of POST, PUT, PATCH and DELETE
+      answered 404 or 405 on one path within a minute is one strike, at most one in ten
+      minutes (`METHOD_SWEEP`, on by default) (2026-12-24, twenty-eighth run; source: alphasec,
+      logged earlier).
 
 ## Open
 
@@ -323,10 +327,6 @@ One or two items are taken per automatic run, top first unless research says oth
       later against another path and tried made-up cookie values. A possible signal for sites
       that set a session cookie: many requests that never return it. Needs the cookie name as a
       setting; people with cookies blocked look the same. (Source: alphasec.)
-- [ ] Writes on a route that answers 404: the same agent tried POST, PUT, PATCH, DELETE and
-      OPTIONS on a read-only route with bodies built from the fields it had read. Possible
-      strike: three or more different write methods refused on one path in a minute. (Source:
-      alphasec.)
 - [ ] Do not trust a health-checker user-agent: background scanners posed as a load balancer's
       health check. The Worker has no user-agent allowlist; keep it that way (`ALLOW_IPS` is by
       address only). No change needed. (Source: alphasec.)
@@ -481,6 +481,27 @@ One or two items are taken per automatic run, top first unless research says oth
       ARTEX (logged before from a summary; about company networks, probably little for a web
       site) and a new r/cybersecurity thread on ARTEX. Decision for Djuro: add Firecrawl
       credits or run less often than every five hours.
+- [ ] Method-sweep follow-ups. Decisions for Djuro: keep `METHOD_SWEEP` on by default (a REST
+      client calling a removed endpoint with three kinds of write in one minute would get one
+      strike; none is known); whether to count `OPTIONS` sent without an `Origin` header as a
+      fourth method (a browser's preflight always carries one). Only the visitor's latest path
+      is remembered, so an agent alternating between two paths is missed.
+- [ ] Decoys are recognised when the agent is told to look: one test bed reports agents
+      spotting a honeypot 19% of the time by default and 97% once instructed to watch for
+      deception. Supports the behaviour strikes (which need no decoy) and the open items on
+      strings shared by every install. Nothing to build. Source: arXiv 2612.11607 (timeline
+      paper, from a partly summarised read), 2026-12-24.
+- [ ] Machine tempo as a signal: a median gap of 1.4 seconds between an agent's commands
+      against 23.9 for a person (Unit 42, as cited in the same paper), and "over 500 requests"
+      of directory guessing (FBI notice, as cited by Contrast). The path-guessing check (50
+      paths a minute) already sits far below that; goes with the "Rhythm signal" item.
+- [ ] Sub-agents repeat each other: several workers of one run overwrote each other's work and
+      sent duplicate requests (Contrast, 2026-12-16). A second source for the open
+      "Duplicate-request signal" item.
+- [ ] Research tooling, 2026-12-24 15:55 UTC: Firecrawl had no credits from the first call (all
+      three searches refused; resets 22:37 UTC), so no X search again. This run used the
+      built-in web search and page reader instead, which worked unattended. Decision for
+      Djuro: add Firecrawl credits, run less often, or make the built-in search the default.
 
 ## Rejected
 

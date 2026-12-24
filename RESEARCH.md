@@ -1517,3 +1517,50 @@ What changed (from the backlog, "Git tripwires, what is left", not from new rese
     No real site serves these paths to visitors.
 - README: one sentence widened. `wrangler.toml` untouched. Nothing deployed.
 - Tests: 553 -> 571, all passing (suite run 3 times before the commit).
+
+## 2026-12-24 (twenty-eighth run, 15:55 UTC)
+
+Firecrawl refused all three searches (no credits; the allowance resets at 22:37 UTC), so there
+was no X search. Choice made: fall back to the built-in web search (three searches) and page
+reader (four pages), read-only. Two of the four pages were long and their second half reached
+me as a summary, not the full text; figures from those halves are marked "as cited".
+
+What was new:
+
+- **A timeline paper on these frameworks**
+  ([arXiv 2612.11607](https://arxiv.org/pdf/2612.11607)). For a web site the useful parts are:
+  agents work at machine tempo (a median of 1.4 seconds between commands against 23.9 for
+  people, Unit 42 as cited); decoys are spotted far more often once the agent is told to look
+  for them (19% to 97% in one test bed); and its advice is to follow behaviour and tool
+  families, and to treat name or fingerprint matches as short-lived.
+- **Contrast Security's explainer**, 16 December
+  ([link](https://www.contrastsecurity.com/security-influencers/agentic-offensive-frameworks-explained)):
+  directory guessing of over 500 requests (FBI notice, as cited), bursts lasting 2 to 25
+  seconds, failed requests rewritten and retried, and several sub-agents sending duplicate
+  requests. The user-agent may contain "artex" but is changed after the first look around.
+- **OPSWAT's overview**, 18 December
+  ([link](https://www.opswat.com/blog/agentic-offensive-frameworks-the-emerging-threat-landscape)):
+  one incident of about 48,000 requests in 13 minutes; about four in ten attacking hosts seen
+  in the last week of its survey were not there in the first (so address lists age fast).
+  Mostly about exposed attack servers, not about defending a site.
+- **Dark Reading's expert round-up**, 12 November
+  ([link](https://darkreading.com/cybersecurity-operations/cyber-experts-fight-artex-antifox)):
+  agents are loud, hit addresses no person would, and find secrets with ordinary tools; a
+  leaked key stays dangerous until revoked. No request detail.
+- **Seen again:** the ArtexPot coverage, the CSA note, Sophos, F5, Vectra, SOC Prime (all logged
+  before). No code, address, domain, rule or indicator from any source was used.
+
+What changed (backlog item "Writes on a route that answers 404", supported by the new reports
+that agents rewrite and retry refused requests):
+
+- **Every write method on one path** (`METHOD_SWEEP`, on by default): three different methods
+  out of POST, PUT, PATCH and DELETE from one visitor on the same path within a minute, each
+  answered 404 or 405, count as one strike. Choices made:
+  - A strike, never a flag by itself, and at most one in ten minutes per visitor.
+  - `OPTIONS` is not counted: browsers send it by themselves before a cross-site request.
+  - Only the visitor's latest path is remembered (memory only, no KV write until the strike).
+  - One older test (missed writes) uses three methods on one path on purpose; the new check is
+    switched off for that one visitor so the test keeps measuring what it was written for.
+- README: one bullet. `wrangler.toml`: one new variable; route, KV id and secrets untouched.
+  Nothing deployed.
+- Tests: 571 -> 585, all passing (suite run 3 times before the commit).
