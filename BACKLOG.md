@@ -174,7 +174,10 @@ One or two items are taken per automatic run, top first unless research says oth
       user-agent per request is not linked. Decision for Djuro: whether a flagged fingerprint
       should also be tarpitted (slowed, not blocked) on its first request from a new address.
 - [ ] Git tripwires, what is left: `/.git/index` and object paths (`/.git/objects/...`) are not
-      decoys yet; a miss on them counts as an ordinary strike. Serving believable objects means
+      decoys yet; a miss on them counts as an ordinary strike. (Done 2026-12-24, twenty-seventh
+      run: `/.git/description`, `/.git/info/exclude` and `/.git/refs/remotes/origin/HEAD` are
+      decoys now. Not added: `COMMIT_EDITMSG` and `FETCH_HEAD`, which a freshly cloned folder
+      does not have, and `refs/heads/master`, which would contradict the decoy `HEAD`.) Serving believable objects means
       building compressed Git objects in the Worker. Decision for Djuro: worth the extra code?
       (Sources: HarfangLab; Aikido, 2026-12-19.)
 - [ ] Decoys for flagged visitors only, on paths the site answers 404: after a flag, shadow mode
@@ -472,6 +475,12 @@ One or two items are taken per automatic run, top first unless research says oth
 - [ ] New framework name without a known user-agent: "DeepSeek Harness" (Microsoft,
       2026-12-23). No request detail is published, so nothing was added to the name lists;
       goes with the "New fork names" item above.
+- [ ] Research tooling, 2026-12-24 10:55 UTC: Firecrawl ran out of credits after three searches
+      (X search and page reads refused), and the built-in page reader needs an approval nobody
+      is there to give in an unattended run. Two leads were left unread: Vectra's lab run of
+      ARTEX (logged before from a summary; about company networks, probably little for a web
+      site) and a new r/cybersecurity thread on ARTEX. Decision for Djuro: add Firecrawl
+      credits or run less often than every five hours.
 
 ## Rejected
 

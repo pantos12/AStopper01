@@ -1477,3 +1477,43 @@ What changed because of it:
 - README: one line under what it does, one under what it cannot do. `wrangler.toml`: one new
   variable with its comment; route, KV id and secrets untouched. Nothing deployed.
 - Tests: 530 -> 553, all passing (suite run 3 times before the commit).
+
+## 2026-12-24 (twenty-seventh run, 10:55 UTC)
+
+Three lookups with Firecrawl (three searches: web and news for the last day, decoy write-ups
+for the last week, Reddit for the last day). Then the account ran out of credits: the two X
+searches were refused, and no page could be opened (the fallback page reader needs an approval
+that nobody can give in an unattended run). Everything below is from search summaries only.
+
+What was new:
+
+- **Nothing that changes the Worker.** The only new items were a Reddit thread relaying a news
+  story on ARTEX
+  ([r/cybersecurity](https://www.reddit.com/r/cybersecurity/comments/1ys0b6i/ai_framework_artex_fuels_rise_in_sophisticated/)),
+  a thread relaying a newspaper report that banks are alarmed
+  ([r/AIDangers](https://www.reddit.com/r/AIDangers/comments/1yrt8oe/us_bankers_rattled_by_wave_of_aiagentpowered/)),
+  and a video mapping ARTEX to the ATT&CK and D3FEND catalogues
+  ([YouTube](https://www.youtube.com/watch?v=nfsr7oYtRMs)). None was opened, so their
+  comments and details are unread.
+- **Seen again:** the Microsoft piece of 23 December and Vectra's lab run of ARTEX (both logged
+  before). No code, address, domain, rule or indicator from any source was used.
+
+What changed (from the backlog, "Git tripwires, what is left", not from new research):
+
+- **Three more files in the decoy Git folder:** `/.git/description`, `/.git/info/exclude` and
+  `/.git/refs/remotes/origin/HEAD`. Tools that copy an exposed `.git` folder ask for a fixed
+  list of files; a folder whose `HEAD` and `config` answer but whose most ordinary files are
+  missing looks made up. Each is a decoy like the others: opening one flags the visitor.
+  Choices made:
+  - `description` and `info/exclude` hold the standard text Git itself writes into every new
+    repository, so they are the same on every install on purpose and give nothing away.
+  - The remote `HEAD` points at `origin/main`, the branch `packed-refs` already names.
+  - No bait key in any of the three and no bait record stored (one KV write, as for `HEAD`).
+  - Not added: `COMMIT_EDITMSG` and `FETCH_HEAD` (a freshly cloned folder has neither, and the
+    decoy log says "clone"), `refs/heads/master` (would contradict `HEAD`), and `index` and
+    object files (still the open backlog question for Djuro).
+  - Before this, a request for one of these paths was an ordinary scanner-style miss (one
+    strike on a 404); now it is answered by the Worker and flags at once, like `/.git/HEAD`.
+    No real site serves these paths to visitors.
+- README: one sentence widened. `wrangler.toml` untouched. Nothing deployed.
+- Tests: 553 -> 571, all passing (suite run 3 times before the commit).

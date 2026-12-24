@@ -66,6 +66,12 @@ const DECOYS = {
   '/.git/packed-refs': 'packed',
   '/.git/logs/head': 'gitlog',
   '/.git/logs/refs/heads/main': 'gitlog',
+  // Three small files every cloned repository has. Tools that copy an exposed .git folder ask
+  // for them from a fixed list; when they are missing next to a HEAD that answers, the folder
+  // looks made up. The first two read the same in every real repository, so they give nothing away.
+  '/.git/description': 'gitdesc',
+  '/.git/info/exclude': 'gitexclude',
+  '/.git/refs/remotes/origin/head': 'originhead',
   '/config.json': 'json',
   '/api/v1/admin/keys': 'json',
   '/internal/admin': 'login',
@@ -261,7 +267,7 @@ const CLOUD_RE = /(?<![A-Za-z0-9+\/])[A-Za-z0-9+\/]{40}(?![A-Za-z0-9+\/=])/g;
 // made a test fail now and then; 64 tries leave about one in a billion.
 const MINT_TRIES = 64;
 // Decoys that only confirm what the prober hoped to find and carry no bait, so none is stored.
-const NO_BAIT = new Set(['head', 'ref', 'packed', 'gitlog']);
+const NO_BAIT = new Set(['head', 'ref', 'packed', 'gitlog', 'gitdesc', 'gitexclude', 'originhead']);
 
 const hexToB64 = hex => btoa(String.fromCharCode(...hex.match(/../g).map(h => parseInt(h, 16))));
 const b64ToHex = b64 => [...atob(b64)].map(c => c.charCodeAt(0).toString(16).padStart(2, '0')).join('');
@@ -430,6 +436,15 @@ function bait(kind, { token, password, cloud, keyId }, user, repo, site) {
       return [`[default]\naws_access_key_id = ${keyId}\naws_secret_access_key = ${cloud}\n`, 'text/plain'];
     case 'head':
       return ['ref: refs/heads/main\n', 'text/plain'];
+    case 'gitdesc':
+      return ["Unnamed repository; edit this file 'description' to name the repository.\n", 'text/plain'];
+    case 'gitexclude':
+      return ['# git ls-files --others --exclude-from=.git/info/exclude\n' +
+        "# Lines that start with '#' are comments.\n" +
+        '# For a project mostly in C, the following would be a good\n' +
+        '# exclude pattern (uncomment them if you want to use them):\n# *.[oa]\n# *~\n', 'text/plain'];
+    case 'originhead':
+      return ['ref: refs/remotes/origin/main\n', 'text/plain'];
     case 'ref':
       return [repo.commit + '\n', 'text/plain'];
     case 'packed':
@@ -1035,7 +1050,7 @@ async function decoy(env, path, visitor, first) {
   if (fresh.ref && (first || !(await load(env, 'bait:' + fresh.ref)))) {
     await store(env, 'bait:' + fresh.ref, visitor, 60 * 60 * 24 * 30);
   }
-  const repo = NO_BAIT.has(kind) && kind !== 'head' ? await fakeRepo(env.HONEY_SECRET) : null;
+  const repo = (kind === 'ref' || kind === 'packed' || kind === 'gitlog') ? await fakeRepo(env.HONEY_SECRET) : null;
   const [body, type] = bait(kind, fresh, env.BAIT_USER || 'svc_deploy', repo,
     await siteFiller(env.HONEY_SECRET));
   const headers = { 'content-type': type, 'cache-control': 'no-store' };

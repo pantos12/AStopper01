@@ -470,6 +470,53 @@ env = mk('block');
 delete env.HONEY_SECRET;
 ok('missing secret: Git decoy path falls through to origin, no 500', (await call(env, '/.git/packed-refs', '34.0.4.1')).status === 404);
 
+// The small files every cloned repository has: description, info/exclude, the remote's HEAD
+env = mk('block');
+before2 = env.puts;
+r = await call(env, '/.git/description', '34.1.0.1');
+text = await r.text();
+ok('/.git/description answers with the text every new repository has',
+  r.status === 200 && text === "Unnamed repository; edit this file 'description' to name the repository.\n");
+ok('description decoy flags the visitor', (await call(env, '/pricing', '34.1.0.1')).status === 403);
+ok('description decoy stores no bait record (one write)', env.puts - before2 === 1 &&
+  ![...env.store.keys()].some(k => k.startsWith('bait:')));
+r = await call(env, '/.git/info/exclude', '34.1.0.2');
+text = await r.text();
+ok('/.git/info/exclude answers with comment lines only',
+  r.status === 200 && text.endsWith('\n') && text.trim().split('\n').every(l => l.startsWith('#')));
+ok('exclude decoy flags the visitor', (await call(env, '/pricing', '34.1.0.2')).status === 403);
+r = await call(env, '/.git/refs/remotes/origin/HEAD', '34.1.0.3');
+text = await r.text();
+ok('/.git/refs/remotes/origin/HEAD points at the branch the other decoys name',
+  r.status === 200 && text === 'ref: refs/remotes/origin/main\n' &&
+  (await (await call(env, '/.git/packed-refs', '34.1.0.4')).text()).includes(' ' + text.slice(5).trim()));
+ok('remote HEAD decoy flags the visitor', (await call(env, '/pricing', '34.1.0.3')).status === 403);
+for (const p of ['/.git/description', '/.git/info/exclude', '/.git/refs/remotes/origin/HEAD']) {
+  r = await call(env, p, '34.1.1.' + p.length);
+  ok(p + ' is served as a dated plain-text file', (r.headers.get('content-type') || '').startsWith('text/plain') &&
+    !!r.headers.get('last-modified'));
+  ok(p + ' carries no bait key and no secret', !/dg_live_|test-secret|AKIA/.test(await r.text()));
+}
+const other2 = mk('block');
+other2.HONEY_SECRET = 'another-site';
+ok('description and exclude read the same on every install, as in real repositories',
+  (await (await call(other2, '/.git/description', '34.1.2.1')).text()) === (await (await call(env, '/.git/description', '34.1.2.1')).text()) &&
+  (await (await call(other2, '/.git/info/exclude', '34.1.2.2')).text()) === (await (await call(env, '/.git/info/exclude', '34.1.2.2')).text()));
+originCalls = 0;
+r = await call(env, '/.git/description', '9.9.9.9');
+ok('allowlisted scanner reaches the origin for /.git/description', r.status === 404 && originCalls === 1);
+env = mk('shadow');
+r = await call(env, '/.git/info/exclude', '34.1.3.1');
+ok('shadow mode: exclude decoy recorded, visitor not blocked',
+  r.status === 200 && env.store.has('block:34.1.3.1') && (await call(env, '/pricing', '34.1.3.1')).status === 200);
+env = mk('block');
+env.GUARD.put = async () => { throw new Error('kv down'); };
+ok('description decoy still answers when KV writes fail', (await call(env, '/.git/description', '34.1.4.1')).status === 200);
+env = mk('block');
+delete env.HONEY_SECRET;
+ok('missing secret: the new Git decoy paths fall through to origin, no 500',
+  (await call(env, '/.git/description', '34.1.5.1')).status === 404 && (await call(env, '/.git/refs/remotes/origin/HEAD', '34.1.5.2')).status === 404);
+
 // The frameworks' default names for what they create: "artex" or "artx", a number, a role
 env = mk('block');
 for (const n of [1, 2, 3]) await call(env, '/pricing', '35.0.0.1', { headers: { 'user-agent': 'artx26554-capture' } });
