@@ -113,6 +113,10 @@ One or two items are taken per automatic run, top first unless research says oth
       Shadowserver item below, and an X post about a decoy proxy that fakes MCP endpoints).
 - [x] `BLOCK_STATUS = "400"`: block mode can answer a plain "Bad Request" (2026-12-24,
       twenty-fifth run; source: X post relaying incident-response research, see RESEARCH.md).
+- [x] Bulk reads on sensitive routes: 120 answered GET requests from one visitor within a minute
+      on the routes in `SENSITIVE_PATHS` is one strike, at most one in ten minutes
+      (`SENSITIVE_READS`; 2026-12-24, twenty-sixth run; source: Microsoft "Behind the prompts",
+      see RESEARCH.md).
 
 ## Open
 
@@ -450,6 +454,24 @@ One or two items are taken per automatic run, top first unless research says oth
       path, so a later hit on that path shows the client read the error text. Fits the "Honey
       hints follow-ups" item; opt-in only, since real visitors can see error pages. (Source:
       same X post.)
+- [ ] Bulk-read follow-ups. Decisions for Djuro: keep the default at 120 a minute (a guess; no
+      source gives a number for reads through a web route, the published case counts database
+      records, not requests) and keep it on for installs that already list `SENSITIVE_PATHS`.
+      Not built: measuring answer size (`Content-Length` is often absent and the body must not
+      be read), and a longer window for slow exports. Source: Microsoft, 2026-12-23.
+- [ ] Guessing stops by itself at about 100 tries: in one recovered session the coordinating
+      agent called off password guessing after 100 failures, on its own, to protect its
+      standing with Cloudflare and its other tasks on the same site. Two leads: `LOGIN_BURST`
+      at 30 a minute already sits well under that; and a block of the whole address is what
+      such an agent tries to avoid, which supports block mode over shadow once the logs look
+      clean. Nothing to build. Source: Microsoft, 2026-12-23.
+- [ ] Many workers, one address: the same session ran 14 worker agents against one site at
+      once. A count of requests in flight per visitor is not possible without shared state;
+      the existing per-minute counts already add the workers up when they share an address.
+      Noted only. Source: Microsoft, 2026-12-23.
+- [ ] New framework name without a known user-agent: "DeepSeek Harness" (Microsoft,
+      2026-12-23). No request detail is published, so nothing was added to the name lists;
+      goes with the "New fork names" item above.
 
 ## Rejected
 

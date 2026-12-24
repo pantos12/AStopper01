@@ -1421,3 +1421,59 @@ What changed because of it:
 - README: one sentence. `wrangler.toml`: the comment on `BLOCK_STATUS` only; route, KV id and
   secrets untouched. Nothing deployed.
 - Tests: 520 -> 530, all passing (suite run 3 times before the commit).
+
+## 2026-12-24 (twenty-sixth run, 05:55 UTC)
+
+Eight lookups with Firecrawl (three searches, two X searches in one call, three pages opened; a
+fourth page, a Reddit thread, could not be opened by the tool). Both X searches for 23 and 24
+December returned nothing (the tool samples at most ten posts, so that is not proof there were
+none).
+
+What was new:
+
+- **Microsoft read the attackers' own conversations** (23 December). Its researchers went
+  through hundreds of attacker servers that had been left open, running ARTEX, CyberStrikeAI
+  and a framework new to this log, DeepSeek Harness. Points that matter for a site owner:
+  - Reading is the damage, and it is fast: one ARTEX task summary claims about 19 million
+    database records taken from one institution in nine minutes. Microsoft's advice is to watch
+    for an application that suddenly fetches far more records than usual.
+  - An agent gave up password guessing by itself after 100 failed tries, reasoning that going
+    on would hurt its standing with Cloudflare and take its other tasks on the same site down
+    with it. So a block of the whole address is something these agents plan around.
+  - One coordinating agent ran 14 workers against a single site at the same time.
+  - It is cheap: about 30 dollars of model use for five days against 25 targets, so failed
+    attempts cost the attacker almost nothing and repeat visits should be expected.
+  - The agents also invent results and report successes that did not happen, so an attacker's
+    own records overstate what was taken.
+  [Microsoft Security Blog](https://www.microsoft.com/en-us/security/blog/2026/12/23/behind-the-prompts-what-agentic-attackers-own-conversations-reveal),
+  found through a [Mallory summary](https://mallory.ai/stories/01a2a561-13cc-759c-9726-ce885e4fc0a6).
+- **A review of the ARTEX cloud campaigns by control** (Native, undated). It replays the
+  published cases and marks which cloud setting would have stopped each step. Almost all of it
+  is about cloud accounts, outside what a Worker in front of a web site sees. One point fits
+  the README's advice: sign-up routes that need no public registration should be closed, since
+  agents register accounts to get a first token. Already in the backlog ("Sign-up abuse").
+  [Native](https://www.native.security/attack-reviews/artex-agent-campaigns-2026)
+- **Seen again or not opened:** the ThreatDefence rule collection, the Hunt.io piece as retold
+  by Security Affairs, the Security Boulevard piece on ArtexPot, the Clewless decoy proxy and
+  its Reddit threads (all logged before); a new r/cybersecurity thread on ARTEX that the tool
+  could not open; two Instagram posts and general news pages. No code, address, domain, rule
+  or indicator from any source was used.
+
+What changed because of it:
+
+- **Bulk reads on sensitive routes (`SENSITIVE_READS`, default 120).** 120 GET requests from
+  one visitor within a minute that the site answered (status 200 to 299) on the routes the
+  owner lists in `SENSITIVE_PATHS` count as one strike. Choices made:
+  - One strike, at most one in ten minutes per visitor, never a flag by itself: an admin page
+    that polls or the owner's export job reads that fast too.
+  - Nothing is counted while `SENSITIVE_PATHS` is empty (the default), so an install that
+    lists no routes behaves exactly as before. An install that already lists routes gets the
+    new strike; that is a decision for Djuro (BACKLOG.md).
+  - The number 120 is a guess. The source counts database records, not web requests.
+  - Answers are not read and their size is not measured; "not modified" answers, refusals and
+    misses are not counted. In memory only, no KV write until a strike.
+  - It is not a rate limit, and one request that returns a whole table is not seen. The README
+    says both.
+- README: one line under what it does, one under what it cannot do. `wrangler.toml`: one new
+  variable with its comment; route, KV id and secrets untouched. Nothing deployed.
+- Tests: 530 -> 553, all passing (suite run 3 times before the commit).

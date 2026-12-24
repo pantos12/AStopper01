@@ -974,6 +974,40 @@ function idWalk(env, visitor, req, url, status) {
   return size;
 }
 
+// ---- Bulk reads on the owner's sensitive routes -------------------------------------------------
+// The last step of an intrusion is ordinary reading, very fast: one published case reports
+// millions of records taken out in minutes, and the advice that goes with it is to watch for an
+// application suddenly fetching far more records than usual. Every such request is answered
+// normally, so nothing above sees it unless the records are numbered in a row. SENSITIVE_READS
+// (default 120, "0" switches it off, values under 10 count as off) is the number of GET requests
+// one visitor may have ANSWERED (status 200 to 299) on the routes in SENSITIVE_PATHS within a
+// minute. Nothing is counted while SENSITIVE_PATHS is empty. Reaching the number is ONE strike,
+// at most one in ten minutes per visitor, so this alone never flags anyone: an admin page that
+// polls, or the owner's own export job, can read that fast too (put those in ALLOW_IPS).
+// The answers are not read and their size is not measured. In this instance's memory only.
+// It does not limit anything: the requests still reach the site until the visitor is flagged.
+const reads = new Map(); // visitor -> { start, count }
+
+// Returns the number of answered reads when this request completes a run, otherwise 0.
+function bulkReads(env, visitor, method, path, status) {
+  const size = parseInt(env.SENSITIVE_READS || '120', 10);
+  if (!(size >= 10) || method !== 'GET' || status < 200 || status > 299) return 0; // off, or not an answered read
+  if (!isSensitive(env, path)) return 0;
+  const now = Date.now();
+  let r = reads.get(visitor);
+  if (!r || now - r.start >= 60000) {
+    r = { start: now, count: 0 };
+    reads.delete(visitor); // re-insert so the oldest entry is always first
+    reads.set(visitor, r);
+    if (reads.size > BURST_VISITORS) reads.delete(reads.keys().next().value);
+  }
+  if (++r.count < size) return 0;
+  reads.delete(visitor);
+  if (memoryGet('bulkread:' + visitor)) return 0; // already counted in the last ten minutes
+  memoryPut('bulkread:' + visitor, '1', 600);
+  return size;
+}
+
 // A file left on a web server has a date; a page worked out on request has none. Decoys that
 // pose as files (.env, Git files, the dump, JSON) therefore carry a Last-Modified date, about
 // one to two and a half months old, worked out from the secret and the path: the same on every
@@ -1074,6 +1108,7 @@ async function guard(req, env, ctx, visitor, ip, path) {
 //    A sign-in request with no browser headers is one strike a minute, if the owner switched it on.
 //    A refused script that comes back as a browser is one strike, at most once in ten minutes.
 //    A walk through numbered records is one strike, at most once in ten minutes.
+//    A run of answered reads on the owner's sensitive routes is one strike, at most once in ten minutes.
 async function countStrike(req, env, ctx, visitor, path, status) {
   const url = new URL(req.url);
   const target = decoded(url.pathname + url.search);
@@ -1100,8 +1135,9 @@ async function countStrike(req, env, ctx, visitor, path, status) {
   const bare = bareLogin(req, env, visitor, path);
   const switched = disguiseChange(env, visitor, path, ua, status);
   const walked = idWalk(env, visitor, req, url, status);
+  const bulk = bulkReads(env, visitor, req.method, path, status);
   if (!namedTool && !probe && !spoof && !metadata && !refused && !retried && !mix && !missed && !signIns && !bare &&
-      !switched && !walked) return;
+      !switched && !walked && !bulk) return;
   const k = 'strikes:' + visitor;
   const n = parseInt((await load(env, k)) || '0', 10) + 1;
   const limit = parseInt(env.STRIKE_LIMIT || '3', 10);
@@ -1136,6 +1172,7 @@ async function countStrike(req, env, ctx, visitor, path, status) {
       : bare ? 'strikes, the last one a sign-in request without any of the headers a browser sends'
       : switched ? 'strikes, the last one a refused script that came back within a minute calling itself a browser'
       : walked ? `strikes, the last one ${walked} numbered records in a row on one route within a minute`
+      : bulk ? `strikes, the last one ${bulk} answered reads within a minute on routes marked sensitive`
       : 'probes for sensitive paths';
     await flag(env, ctx, req, visitor, `${n} ${what}`, 'MEDIUM', block);
   } else {

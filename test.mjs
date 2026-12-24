@@ -1660,4 +1660,93 @@ ok('an allowlisted address may run a scanner', (await call(env, '/', '9.9.9.9'))
   ok('shadow mode records the flag and keeps answering', e.store.has('block:82.0.6.1') && (await call(e, '/pricing', '82.0.6.1')).status === 200);
 }
 
+// Bulk reads: many answered GET requests on the owner's sensitive routes within a minute.
+{
+  const strikes = (e, ip) => parseInt(e.store.get('strikes:' + ip) || '0', 10);
+  const read = async (e, ip, count, to = i => '/api/export?cursor=c' + i.toString(36), init) => {
+    for (let i = 0; i < count; i++) await call(e, to(i), ip, init);
+  };
+  const mkS = (mode = 'block') => { const e = mk(mode); e.SENSITIVE_PATHS = '/api/export,/api/customers/*'; return e; };
+  originOverride = p => /^\/api\/(export|customers|public)\b/.test(p) ? new Response('rows', { status: 200 }) : null;
+
+  let e = mkS();
+  await read(e, '83.0.0.1', 119);
+  ok('119 answered reads on a sensitive route are not counted', strikes(e, '83.0.0.1') === 0);
+  await read(e, '83.0.0.1', 1);
+  ok('the 120th within a minute is one strike', strikes(e, '83.0.0.1') === 1);
+  ok('bulk reads alone do not block', (await call(e, '/pricing', '83.0.0.1')).status === 200);
+  await read(e, '83.0.0.1', 600);
+  ok('more reads within ten minutes are not counted again', strikes(e, '83.0.0.1') === 1);
+  ok('still not blocked after 700 reads', (await call(e, '/api/export', '83.0.0.1')).status === 200);
+
+  await read(e, '83.0.0.2', 150, i => '/api/customers/' + (i * 7919 % 100003) + '/documents');
+  ok('routes listed with a trailing * are counted', strikes(e, '83.0.0.2') === 1);
+  await read(e, '83.0.0.3', 300, i => '/api/public?cursor=p' + i);
+  ok('fast reads on a route that is not listed are not counted', strikes(e, '83.0.0.3') === 0);
+  await read(e, '83.0.0.4', 300, undefined, { method: 'POST' });
+  ok('only GET requests are counted', strikes(e, '83.0.0.4') === 0);
+  for (let i = 0; i < 150; i++) await call(e, '/api/export?c=x' + i, '83.0.0.' + (10 + i % 2));
+  ok('reads are counted per visitor, not together', strikes(e, '83.0.0.10') + strikes(e, '83.0.0.11') === 0);
+  for (let i = 0; i < 130; i++) { await call(e, '/api/export?c=x' + i, '83.0.0.12'); await call(e, '/pricing', '83.0.0.12'); }
+  ok('ordinary requests in between do not hide the reads', strikes(e, '83.0.0.12') === 1);
+
+  // Refused, missing or unchanged answers are not reads.
+  e = mkS();
+  originOverride = p => /^\/api\/export/.test(p) ? new Response(null, { status: 304 }) : null;
+  await read(e, '83.0.1.1', 300, () => '/api/export');
+  ok('answers that say "not modified" are not counted', strikes(e, '83.0.1.1') === 0);
+  originOverride = p => /^\/api\/export/.test(p) ? new Response('gone', { status: 404 }) : null;
+  const before = e.puts;
+  await read(e, '83.0.1.2', 40, () => '/api/export');
+  ok('reads answered 404 are not counted', strikes(e, '83.0.1.2') === 0 && e.puts === before);
+  originOverride = p => /^\/api\/(export|customers|public)\b/.test(p) ? new Response('rows', { status: 200 }) : null;
+
+  // Nothing listed, nothing counted; the number can be changed or switched off.
+  e = mk('block');
+  await read(e, '83.0.2.1', 300);
+  ok('nothing is counted while SENSITIVE_PATHS is empty', strikes(e, '83.0.2.1') === 0 && e.puts === 0);
+  e = mkS(); e.SENSITIVE_READS = '0';
+  await read(e, '83.0.2.2', 300);
+  ok('SENSITIVE_READS = "0" switches the check off', strikes(e, '83.0.2.2') === 0);
+  e = mkS(); e.SENSITIVE_READS = '5';
+  await read(e, '83.0.2.3', 300);
+  ok('a value under 10 counts as off', strikes(e, '83.0.2.3') === 0);
+  e = mkS(); e.SENSITIVE_READS = 'lots';
+  await read(e, '83.0.2.4', 300);
+  ok('a value that is not a number counts as off', strikes(e, '83.0.2.4') === 0);
+  e = mkS(); e.SENSITIVE_READS = '20';
+  await read(e, '83.0.2.5', 19);
+  ok('a lower number: 19 of 20 is not counted', strikes(e, '83.0.2.5') === 0);
+  await read(e, '83.0.2.5', 1);
+  ok('a lower number: the 20th is one strike', strikes(e, '83.0.2.5') === 1);
+
+  // Slow reading is not counted; the ten-minute pause ends.
+  e = mkS();
+  const realNow = Date.now;
+  let t = realNow();
+  Date.now = () => t;
+  for (let i = 0; i < 300; i++) { t += 1000; await call(e, '/api/export?c=x' + i, '83.0.3.1'); }
+  ok('one read a second for five minutes is not counted', strikes(e, '83.0.3.1') === 0);
+  await read(e, '83.0.3.2', 120);
+  t += 601000;
+  e.store.delete('strikes:83.0.3.2');
+  await read(e, '83.0.3.2', 120);
+  ok('a new run after ten minutes is counted again', strikes(e, '83.0.3.2') === 1);
+  Date.now = realNow;
+
+  // With two other strikes it flags, and the flag says what was seen.
+  e = mkS();
+  logged.length = 0;
+  for (const p of ['/.svn/entries', '/db.sql']) await call(e, p, '83.0.4.1');
+  await read(e, '83.0.4.1', 120);
+  ok('two probes and a run of bulk reads flag the visitor', (await call(e, '/pricing', '83.0.4.1')).status === 403);
+  const ev = logged.find(l => l.visitor === '83.0.4.1' && l.event === 'flag');
+  ok('the flag names the bulk reads', !!ev && /3 strikes, the last one 120 answered reads within a minute on routes marked sensitive/.test(ev.reason));
+
+  e = mkS();
+  await read(e, '9.9.9.9', 300);
+  ok('an allowlisted address is never counted for bulk reads', strikes(e, '9.9.9.9') === 0 && !e.store.has('block:9.9.9.9'));
+  originOverride = null;
+}
+
 process.exit(fail ? 1 : 0);
