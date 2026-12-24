@@ -1374,3 +1374,50 @@ What changed because of it:
 - Noted for Djuro, not changed: misses on `/.well-known/` addresses that browsers and phones
   ask for by themselves count as strikes today (see BACKLOG.md).
 - Tests: 478 -> 520, all passing (suite run 3 times before the commit).
+
+## 2026-12-24 (twenty-fifth run, 00:55 UTC)
+
+Six lookups with Firecrawl (four searches, two X searches in one call) for anything since the
+entry four hours earlier. One X search returned one post, the other none (the tool samples at
+most ten, so that is not proof there were none). No page was opened: a search for the original
+write-up behind the X post did not find it, so everything below is second-hand.
+
+What was new:
+
+- **A 400 instead of a 403** (X, 23 December, a summary account relaying an incident
+  responder's research; the original was not found). The claim: a 403 tells an agent its goal
+  is being guarded and it keeps pushing, while a 400 tells it that its own request was wrong.
+  The same research is said to have found a text inside the framework that makes its agents
+  give up a target when a site sends it back; the text is not published. Sending text meant
+  for the attacker's tool stays rejected here (see BACKLOG.md, Rejected). The status code alone
+  is an ordinary answer and is the part taken.
+  [X post](https://x.com/DFIR_Radar/status/2135843442483925438)
+- **Working decoy cloud keys placed along an attacker's path** (same post): more than twenty,
+  never used by staff, so any use is an alert. Same idea as the planted key here; no change.
+- **A sign-in token signed with a deliberately weak key** as a canary (same post, describing a
+  public trap service): a token that could only have been forged is a sure alert. New idea,
+  added to the backlog; nothing built.
+- **Error pages that say too much on purpose** (same post): a decoy 401 or 403 whose body
+  points at a backup, so a hit means the client read the error text and acted on it. Added to
+  the backlog next to the existing hint items.
+- **Not taken:** the same service's traps that fill an agent's disk or memory (aimed at the
+  attacker's machine, so out of scope), and its address-list feed (the brief rules out adding
+  outside endpoints).
+- **Seen again or not relevant:** the ThreatDefence rule collection, the r/cybersecurity thread
+  on not answering 403, the fake computing-cluster honeypot thread, HarfangLab, Armorer Labs
+  and Security Boulevard pieces (all logged before), and several general explainers and news
+  summaries that were not opened. No code, address, domain, rule or indicator from any source
+  was used.
+
+What changed because of it:
+
+- **`BLOCK_STATUS = "400"`** is a third choice for what block mode answers, beside 403 (still
+  the default) and 404. Choices made:
+  - The body is the two words "Bad Request" and nothing else. No message for the tool.
+  - Not the default. Whether a 400 works better than a 404 rests on one second-hand post, and
+    changing the default would change what Djuro's own monitoring sees.
+  - Any other value still falls back to 403, including odd ones such as `constructor`.
+  - Shadow mode is unchanged.
+- README: one sentence. `wrangler.toml`: the comment on `BLOCK_STATUS` only; route, KV id and
+  secrets untouched. Nothing deployed.
+- Tests: 520 -> 530, all passing (suite run 3 times before the commit).

@@ -874,6 +874,22 @@ originOverride = null;
   ok('BLOCK_STATUS 404: planted key from a new address gets 404 and is flagged', b.status === 404 && e404.store.has('block:51.1.2.2'));
   ok('BLOCK_STATUS 404: other visitors still reach the site', (await call(e404, '/pricing', '51.1.2.3')).status === 200);
 
+  const e400 = mk('block'); e400.BLOCK_STATUS = ' 400 ';
+  await call(e400, '/.env', '51.1.5.1');
+  b = await call(e400, '/pricing', '51.1.5.1');
+  ok('BLOCK_STATUS 400: a flagged visitor gets 400 on a real page', b.status === 400);
+  ok('BLOCK_STATUS 400: the body is the plain status text and nothing more', await b.text() === 'Bad Request');
+  ok('BLOCK_STATUS 400: a flagged visitor gets 400 on the decoy too', (await call(e400, '/.env', '51.1.5.1')).status === 400);
+  ok('BLOCK_STATUS 400: the flag is stored as usual', e400.store.has('block:51.1.5.1'));
+  ok('BLOCK_STATUS 400: other visitors still reach the site', (await call(e400, '/pricing', '51.1.5.3')).status === 200);
+  const s400 = mk('shadow'); s400.BLOCK_STATUS = '400';
+  await call(s400, '/.env', '51.1.6.1');
+  ok('BLOCK_STATUS 400 changes nothing in shadow mode', (await call(s400, '/pricing', '51.1.6.1')).status === 200);
+  for (const v of ['constructor', '__proto__', '500', '4000']) {
+    const o = mk('block'); o.BLOCK_STATUS = v;
+    await call(o, '/.env', '51.1.7.1');
+    ok(`BLOCK_STATUS "${v}" falls back to 403`, (await call(o, '/pricing', '51.1.7.1')).status === 403);
+  }
   const odd = mk('block'); odd.BLOCK_STATUS = '200';
   await call(odd, '/.env', '51.1.3.1');
   ok('an unknown BLOCK_STATUS falls back to 403', (await call(odd, '/pricing', '51.1.3.1')).status === 403);

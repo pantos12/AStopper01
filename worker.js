@@ -11,7 +11,7 @@
 //      is counted even when no decoy is touched and the user-agent looks like a browser.
 //   4. Slows down flagged visitors (tarpit, never by exactly the same time twice) and sends an
 //      alert to a webhook.
-//   5. SHADOW mode logs only. BLOCK mode returns 403 to flagged visitors (or 404, BLOCK_STATUS).
+//   5. SHADOW mode logs only. BLOCK mode returns 403 to flagged visitors (or 404 or 400, BLOCK_STATUS).
 //   6. Fails open: if KV or the guard itself breaks, the request goes to your site untouched.
 //   7. Budgets its own KV writes, so a flood of probes cannot use up the daily write allowance.
 //      Over budget (or when a write fails) it keeps counting in memory instead.
@@ -577,11 +577,14 @@ function tarpitMs(env) {
 
 // What a flagged visitor gets in block mode. 403 by default. BLOCK_STATUS = "404" answers
 // "Not Found" instead: a 403 tells an attacking agent there is a locked door worth working on,
-// a 404 tells it there is nothing here.
+// a 404 tells it there is nothing here. BLOCK_STATUS = "400" answers "Bad Request": the agent
+// is told its own request was wrong, not that something is being guarded. The body is the
+// plain status text and nothing else; no message is ever addressed to the tool.
+const BLOCK_ANSWERS = { '400': 'Bad Request', '403': 'Forbidden', '404': 'Not Found' };
 function refuse(env) {
-  return String(env.BLOCK_STATUS || '403').trim() === '404'
-    ? new Response('Not Found', { status: 404 })
-    : new Response('Forbidden', { status: 403 });
+  const wanted = String(env.BLOCK_STATUS || '403').trim();
+  const status = Object.hasOwn(BLOCK_ANSWERS, wanted) ? wanted : '403';
+  return new Response(BLOCK_ANSWERS[status], { status: Number(status) });
 }
 
 // ---- Logs ------------------------------------------------------------------------------------

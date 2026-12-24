@@ -111,6 +111,8 @@ One or two items are taken per automatic run, top first unless research says oth
       and the MLflow API prefix count as scanner-style misses on a 404 or 403, matched at the
       start of the path; `AI_PROBES = "off"` stops it (2026-12-23, twenty-fourth run; sources:
       Shadowserver item below, and an X post about a decoy proxy that fakes MCP endpoints).
+- [x] `BLOCK_STATUS = "400"`: block mode can answer a plain "Bad Request" (2026-12-24,
+      twenty-fifth run; source: X post relaying incident-response research, see RESEARCH.md).
 
 ## Open
 
@@ -436,6 +438,18 @@ One or two items are taken per automatic run, top first unless research says oth
 - [ ] Simulated writes for flagged visitors (a new open-source decoy proxy advertises them):
       same idea as the open "writes that report success" item; second source, no change.
       (Source: X post by its author, 23 December; the project itself was not opened.)
+- [ ] Block answer, 400 or 404 as the default: a second-hand report says a 400 makes agents
+      back off where a 403 makes them push. `BLOCK_STATUS = "400"` now exists but 403 stays the
+      default. Decision for Djuro, together with the older "Block answer follow-ups" item.
+      (Source: X post, 23 December; original write-up not found.)
+- [ ] Forged-token canary: a decoy sign-in token signed with a deliberately weak key, so a
+      token that later arrives with changed contents and a valid signature can only be a
+      forgery. Needs signing and checking code in the Worker and a clear rule for where tokens
+      are read; not small. (Source: same X post, describing a public trap service.)
+- [ ] Decoy error text that says too much: a decoy 401 or 403 whose body mentions a honey
+      path, so a later hit on that path shows the client read the error text. Fits the "Honey
+      hints follow-ups" item; opt-in only, since real visitors can see error pages. (Source:
+      same X post.)
 
 ## Rejected
 
@@ -449,3 +463,7 @@ One or two items are taken per automatic run, top first unless research says oth
 - Decoys that carry anything a visitor could run (one vendor's decoy product is criticised on X
   for serving reverse-shell commands on a sign-in host where real users could meet them). Same
   reason as above, plus the risk to ordinary visitors. AStopper01 decoys stay static text.
+- Traps that fill the attacking agent's disk or memory (archive bombs, file floods; offered by a
+  public trap service). Aimed at the attacker's machine; out of scope.
+- Pulling a third party's list of caught addresses into the Worker. The brief rules out adding
+  outside endpoints, and it would make blocking depend on someone else's data.
