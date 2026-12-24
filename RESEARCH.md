@@ -1564,3 +1564,69 @@ that agents rewrite and retry refused requests):
 - README: one bullet. `wrangler.toml`: one new variable; route, KV id and secrets untouched.
   Nothing deployed.
 - Tests: 571 -> 585, all passing (suite run 3 times before the commit).
+
+## 2026-12-24 (twenty-ninth run, 20:55 UTC)
+
+Firecrawl refused all three searches again (no credits; the allowance resets at 22:37 UTC), so
+there was no X search. Choice made, as in the last run: the built-in web search (three
+searches) and page reader (six pages), read-only. Two of the six pages were long and their
+last part reached me as a summary; those figures are marked "as cited".
+
+What was new:
+
+- **A hands-on guide to spotting ARTEX in a web server's log** (ComputingForGeeks, 28 November,
+  revised 21 December). It collects what Wiz, Microsoft and Unit 42 published and replays it
+  in a lab. New for this log: the agents send sign-in tokens that declare themselves unsigned
+  (signing method "none"), in the `Authorization` header and in a `jwt` query value, to see
+  whether the site accepts them. Also: a made-up path first to learn what "not found" looks
+  like, then guessing, then token and sign-in tricks, then password guessing about a second
+  apart; a site that answers every unknown path with its start page (status 200) hides the
+  guessing from any count of 404s; user-agents are the first thing operators change, so the
+  guide ranks behaviour above names.
+  [ComputingForGeeks](https://computingforgeeks.com/detect-artex-ai-pentest-traffic/)
+- **What Reco saw in its customers' sign-in services** (22 December). About other people's
+  hosted services, not a web site, but it lists user-agents as sent, among them the fork name
+  misspelt with an extra "s" ("scopesweaver"), and a client that sent the placeholder for its
+  user-agent instead of the value. Its own caution: a match is a lead, no match proves nothing.
+  [Reco](https://www.reco.ai/blog/hunting-artex-what-reco-found)
+- **VulnCheck's decoy network** (21 December): of several million recorded requests only a few
+  hundred, from 58 addresses, carried the framework's own marks; confirmed ARTEX addresses
+  rose from 2 in October to 28 in the first half of December, and moved from small rented
+  servers to Tor, Cloudflare's own exit addresses and home connections. So marks are rare and
+  address lists age fast. Two more self-given tool names are in it (BACKLOG.md).
+  [VulnCheck](https://www.vulncheck.com/blog/hunting-for-artex)
+- **Scanners posing as AI crawlers** (Help Net Security on GreyNoise, 31 August; not seen
+  here before): requests for `.env` files and cloud key files under the names of well-known AI
+  crawlers, from 824 addresses in 795 separate networks, none of them the crawlers' real
+  ones. They never asked for `robots.txt`; the real crawler did in about one request in eight.
+  [Help Net Security](https://www.helpnetsecurity.com/2026/08/31/ai-crawlers-scan-exposed-credentials/)
+- **Scans for AI-assistant settings files** (SANS diary, 13 July; not seen here before): the
+  paths are already decoys or counted misses here. New detail: `HEAD` requests on key files to
+  see whether they exist before fetching them.
+  [SANS ISC](https://isc.sans.edu/diary/Someone+Is+Scanning+for+Your+MCP+Servers+and+AI+Assistant+Credentials/33150)
+- **Zscaler** (2 December): a product piece that repeats the CSA note; no request detail.
+  [Zscaler](https://www.zscaler.com/blogs/product-insights/artex-latest-proof-ai-attacks-demand-deception)
+- **Seen again, not opened:** ThreatDefence, Aviatrix, GBHackers, the SANS ArtexPot diary, the
+  CSA note, the shadow-copy paper, F5, Sophos, Huntress. Found but not opened: Iru's quarterly
+  report, PlayCISO, Cyberpress, AnonHaven, an arXiv paper (2603.28546). No code, address,
+  domain, rule or indicator from any source was used; the user-agent pattern one page proposes
+  was not copied.
+
+What changed because of it:
+
+- **Unsigned sign-in token (`UNSIGNED_TOKEN`, on by default).** A request carrying a JWT whose
+  first part names the signing method "none" counts as one strike. Choices made:
+  - One strike per request, like a self-named tool, so three of them flag. No sign-in library
+    issues such a token, so an ordinary visitor cannot send one by accident. A site whose own
+    client does (a test set-up) should set `UNSIGNED_TOKEN = "off"`; decision for Djuro.
+  - Read from the `Authorization: Bearer` header and the query values `jwt`, `token`,
+    `access_token` and `id_token`. Cookies and bodies are not read for it.
+  - Only the first part of the token is decoded; the token is never logged or stored.
+  - Counted whatever the site answers. It is a signal, not a shield: the request still reaches
+    the site, which must refuse unsigned tokens itself. The README says so.
+  - No KV read or write until the strike is recorded.
+- **The misspelt fork name** "scopesweaver" now counts as a self-named tool, as "scopeweaver"
+  already did.
+- README: one bullet. `wrangler.toml`: one new variable; route, KV id and secrets untouched.
+  Nothing deployed.
+- Tests: 585 -> 605, all passing (suite run 3 times before the commit).

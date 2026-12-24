@@ -502,6 +502,43 @@ One or two items are taken per automatic run, top first unless research says oth
       three searches refused; resets 22:37 UTC), so no X search again. This run used the
       built-in web search and page reader instead, which worked unattended. Decision for
       Djuro: add Firecrawl credits, run less often, or make the built-in search the default.
+- [x] Unsigned sign-in token: a JWT that names its signing method "none" is one strike per
+      request (`UNSIGNED_TOKEN`, on by default). Done 2026-12-24, twenty-ninth run. (Source:
+      ComputingForGeeks, citing Wiz.)
+- [x] Misspelt fork name "scopesweaver" counts as a self-named tool. Done 2026-12-24. (Source:
+      Reco.)
+- [ ] Unsigned-token follow-ups. Decisions for Djuro: keep it on by default and at one strike
+      per request (three flag), or cap it at one strike a minute. Not done: tokens in cookies
+      or request bodies; other token tricks (a token signed with the site's public key, an
+      empty signature on a token that names a real method), which cannot be told from an
+      honest token without the site's key.
+- [ ] Sites that answer every unknown path with status 200 (single-page apps): path guessing
+      and scanner-style misses count 404 and 403 only, so on such a site they see nothing.
+      Idea: learn the size of the "not found" page from the visitor's own made-up first path
+      and treat same-sized answers as misses. `Content-Length` is often absent and bodies must
+      not be read, so not small. Decision for Djuro: does his site do this? (Source:
+      ComputingForGeeks.)
+- [ ] Malformed sign-in callback: a request to an OAuth callback route with a `state` value
+      that cannot be decoded, sent to see how the site fails. Would need the owner to list the
+      callback route; fits the "changed retry" check if he adds it to `SENSITIVE_PATHS`.
+      (Source: same, citing Wiz.)
+- [ ] Crawler name without the crawler's habits: a visitor calling itself a well-known AI
+      crawler that asks for key files and never for `robots.txt`. The key-file requests are
+      already decoys or counted misses whatever the name. Not built: checking crawler
+      addresses against the vendors' published ranges (an outside list to fetch and keep
+      current; Cloudflare's verified-bot signal does this better). README pointer at most.
+      (Source: Help Net Security on GreyNoise.)
+- [ ] `HEAD` on key files to test whether they exist before fetching: decoys answer `HEAD`
+      like `GET` and flag, so nothing to build; check once that a decoy `HEAD` answer carries
+      no body. (Source: SANS ISC diary 33150.)
+- [ ] More self-given tool names with no second source: "ArtexFleet-Recon" (already caught by
+      the framework-name rule), an "ai-mass-rce" user-agent and two look-alike names. Not
+      added: one source, and they change fastest. Goes with the "New fork names" item.
+      (Source: VulnCheck.)
+- [ ] Research tooling, 2026-12-24 20:55 UTC: third run today with no Firecrawl credits (resets
+      22:37 UTC), so no X search. The built-in search and page reader were used again.
+      Decision for Djuro, unchanged: add credits, run less often, or make the built-in search
+      the default.
 
 ## Rejected
 

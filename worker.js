@@ -116,7 +116,8 @@ const aiProbesOn = env => (env.AI_PROBES || 'on').toLowerCase() !== 'off';
 // The framework name is matched only at the start of a word (so "klartext" is not a hit),
 // including the disguised spellings seen in the wild and the URL-encoded form.
 const TOOL_UA =
-  /\bart[e3]x|\ba4tex|\bartx[-_\/]|scopeweaver|antifox|pentest-recon|spa-api-recon|reconprobe\/|hexstrike|cyberstrike|pentagi|\bnorma\/\d|^\s*recon\s*$/i;
+  /\bart[e3]x|\ba4tex|\bartx[-_\/]|scopes?weaver|antifox|pentest-recon|spa-api-recon|reconprobe\/|hexstrike|cyberstrike|pentagi|\bnorma\/\d|^\s*recon\s*$/i;
+// "scopesweaver" is a misspelling one fork really sends, so the extra "s" is allowed.
 // The last one is a user-agent that is the single word "recon", seen in a published incident.
 // Only the whole word alone counts, so "Reconcile/2.0" or a product called Recon is not a hit.
 // The agents' own working folder, which shows up in request paths and parameters when an agent
@@ -930,6 +931,38 @@ function bareLogin(req, env, visitor, path) {
   return true;
 }
 
+// ---- Unsigned sign-in token ------------------------------------------------------------------------
+// A sign-in token (JWT) names in its first part how it was signed. Agents were seen sending tokens
+// that say "none" there, hoping the site accepts a token nobody signed. No sign-in library hands
+// out such a token, so a request that carries one counts as one strike, whatever the path and
+// whatever the site answers; like a self-named tool, three of them flag. Looked for in the
+// Authorization header ("Bearer ...") and in the query values jwt, token, access_token and
+// id_token; cookies and bodies are not read for it. Only the first part of the token is decoded,
+// and nothing of the token is logged. UNSIGNED_TOKEN = "off" switches it off. This does NOT
+// protect a site that accepts unsigned tokens: the request still reaches it. Costs no KV read.
+const TOKEN_PARAMS = ['jwt', 'token', 'access_token', 'id_token'];
+
+function unsignedToken(env, req, url) {
+  if ((env.UNSIGNED_TOKEN || 'on').toLowerCase() === 'off') return false;
+  const found = [];
+  const bearer = /^bearer\s+(\S+)$/i.exec((req.headers.get('authorization') || '').trim());
+  if (bearer) found.push(bearer[1]);
+  for (const name of TOKEN_PARAMS) {
+    const v = url.searchParams.get(name);
+    if (v) found.push(v);
+  }
+  return found.some(t => {
+    const m = /^(eyJ[\w-]{2,400})\.[\w-]*\.[\w-]*$/.exec(t);
+    if (!m) return false;
+    try {
+      const head = JSON.parse(atob(m[1].replace(/-/g, '+').replace(/_/g, '/')));
+      return typeof head.alg === 'string' && head.alg.trim().toLowerCase() === 'none';
+    } catch (err) {
+      return false; // not a token after all
+    }
+  });
+}
+
 // ---- Change of disguise --------------------------------------------------------------------------
 // An agent that is refused changes how it presents itself and tries again: one incident report
 // shows a request sent as a Python script answered 403 and the same path asked for again five
@@ -1156,6 +1189,7 @@ async function guard(req, env, ctx, visitor, ip, path) {
 //    A refused script that comes back as a browser is one strike, at most once in ten minutes.
 //    A walk through numbered records is one strike, at most once in ten minutes.
 //    A run of answered reads on the owner's sensitive routes is one strike, at most once in ten minutes.
+//    A sign-in token that says it is unsigned is one strike per request.
 async function countStrike(req, env, ctx, visitor, path, status) {
   const url = new URL(req.url);
   const target = decoded(url.pathname + url.search);
@@ -1184,8 +1218,9 @@ async function countStrike(req, env, ctx, visitor, path, status) {
   const switched = disguiseChange(env, visitor, path, ua, status);
   const walked = idWalk(env, visitor, req, url, status);
   const bulk = bulkReads(env, visitor, req.method, path, status);
+  const unsigned = unsignedToken(env, req, url);
   if (!namedTool && !probe && !spoof && !metadata && !refused && !retried && !mix && !missed && !signIns && !bare &&
-      !switched && !walked && !bulk && !swept) return;
+      !switched && !walked && !bulk && !swept && !unsigned) return;
   const k = 'strikes:' + visitor;
   const n = parseInt((await load(env, k)) || '0', 10) + 1;
   const limit = parseInt(env.STRIKE_LIMIT || '3', 10);
@@ -1212,6 +1247,7 @@ async function countStrike(req, env, ctx, visitor, path, status) {
     const what = metadata ? 'strikes, the last one a URL pointing at a cloud metadata service'
       : spoof ? 'strikes, the last one a claim to be localhost to get past a refusal'
       : namedTool ? 'requests from a self-named attack tool or probes'
+      : unsigned ? 'strikes, the last one a sign-in token that says it is not signed'
       : refused ? 'strikes, the last one a refused request to a route marked sensitive'
       : retried ? 'strikes, the last one a changed retry after an error on a route marked sensitive'
       : mix ? `strikes, the last one ${mix.length} kinds of command-line client (${mix.join(', ')}) from one address within a minute`

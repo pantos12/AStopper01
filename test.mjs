@@ -1851,4 +1851,69 @@ ok('an allowlisted address may run a scanner', (await call(env, '/', '9.9.9.9'))
   } finally { Date.now = realNow; }
 }
 
+// Unsigned sign-in token: a JWT whose first part says alg "none" is one strike per request,
+// in the Authorization header or in a token query value. The misspelt fork name counts as a tool.
+{
+  const strikes = (e, ip) => parseInt(e.store.get('strikes:' + ip) || '0', 10);
+  const b64 = o => Buffer.from(typeof o === 'string' ? o : JSON.stringify(o)).toString('base64url');
+  const jwt = (head, sig = '') => b64(head) + '.' + b64({ sub: 'admin' }) + '.' + sig;
+  const none = jwt({ alg: 'none', typ: 'JWT' });
+  const bearer = (e, ip, tok, path = '/pricing') => call(e, path, ip, { headers: { authorization: 'Bearer ' + tok } });
+  let e = mk('block');
+  await bearer(e, '91.0.0.1', none);
+  ok('an unsigned token in the Authorization header is one strike', strikes(e, '91.0.0.1') === 1);
+  ok('one unsigned token does not block', (await call(e, '/pricing', '91.0.0.1')).status === 200);
+  await bearer(e, '91.0.0.2', jwt({ alg: 'NoNe' }));
+  ok('other spellings of "none" count too', strikes(e, '91.0.0.2') === 1);
+  await bearer(e, '91.0.0.3', none, '/staff');
+  ok('it counts whatever the site answers', strikes(e, '91.0.0.3') === 1);
+  await bearer(e, '91.0.0.4', jwt({ alg: 'HS256', typ: 'JWT' }, 'c2lnbmF0dXJl'));
+  await bearer(e, '91.0.0.4', jwt({ alg: 'RS256' }, 'c2lnbmF0dXJl'));
+  ok('a signed token is not a strike', strikes(e, '91.0.0.4') === 0);
+  await bearer(e, '91.0.0.5', 'sk_live_not-a-jwt');
+  await bearer(e, '91.0.0.5', 'eyJub3QganNvbg.x.y');
+  await bearer(e, '91.0.0.5', b64('{"alg":"none"') + '.e30.');
+  await bearer(e, '91.0.0.5', b64({ alg: 5 }) + '.e30.');
+  await bearer(e, '91.0.0.5', b64({ alg: 'none' }));
+  ok('other keys, broken tokens and a lone first part are not strikes', strikes(e, '91.0.0.5') === 0);
+  await call(e, '/pricing', '91.0.0.6', { headers: { authorization: 'Basic ' + b64('none:none') } });
+  ok('a Basic sign-in header is not looked at', strikes(e, '91.0.0.6') === 0);
+  for (const name of ['jwt', 'token', 'access_token', 'id_token']) await call(e, '/sso?' + name + '=' + none, '91.0.0.7');
+  ok('an unsigned token in a token query value counts', (await call(e, '/pricing', '91.0.0.7')).status === 403);
+  await call(e, '/pricing?note=' + none + '&token=abc', '91.0.0.8');
+  ok('other query values are not read for tokens', strikes(e, '91.0.0.8') === 0);
+  await bearer(e, '9.9.9.9', none);
+  ok('an allowlisted address is never counted for an unsigned token', strikes(e, '9.9.9.9') === 0);
+  ok('the token reaches no log line', !logged.some(l => JSON.stringify(l).includes(none)));
+
+  e = mk('block');
+  logged.length = 0;
+  for (let i = 0; i < 3; i++) await bearer(e, '91.0.0.9', none);
+  ok('three unsigned tokens flag the visitor', (await call(e, '/pricing', '91.0.0.9')).status === 403);
+  const ev = logged.find(l => l.visitor === '91.0.0.9' && l.event === 'flag');
+  ok('the flag says why', !!ev && /a sign-in token that says it is not signed/.test(ev.reason));
+  ok('the flag does not carry the token', !!ev && !JSON.stringify(ev).includes(none.slice(0, 20)));
+
+  e = mk('shadow');
+  for (let i = 0; i < 4; i++) await bearer(e, '91.0.0.10', none);
+  ok('shadow mode flags but still passes the request', e.store.has('block:91.0.0.10') && (await call(e, '/pricing', '91.0.0.10')).status === 200);
+
+  e = mk('block'); e.UNSIGNED_TOKEN = 'off';
+  for (let i = 0; i < 4; i++) await bearer(e, '91.0.0.11', none);
+  ok('UNSIGNED_TOKEN = "off" switches the check off', strikes(e, '91.0.0.11') === 0);
+
+  e = mk('block');
+  const before = originCalls;
+  await bearer(e, '91.0.0.12', none);
+  ok('the request still goes to the site exactly once', originCalls === before + 1);
+
+  e = mk('block');
+  await call(e, '/pricing', '91.0.0.13', { headers: { 'user-agent': 'Mozilla/5.0 (compatible; scopesweaver-recon)' } });
+  ok('the misspelt fork name "scopesweaver" counts as a self-named tool', strikes(e, '91.0.0.13') === 1);
+  await call(e, '/pricing', '91.0.0.14', { headers: { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) scopeweaver-i105832' } });
+  ok('the usual spelling still counts', strikes(e, '91.0.0.14') === 1);
+  await call(e, '/pricing', '91.0.0.15', { headers: { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0 Safari/537.36' } });
+  ok('an ordinary browser is not a strike', strikes(e, '91.0.0.15') === 0);
+}
+
 process.exit(fail ? 1 : 0);
