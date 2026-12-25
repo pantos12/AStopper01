@@ -1,4 +1,7 @@
-import worker from './worker.js';
+// Each env gets its own copy of the Worker, as on Cloudflare, where the memory of one instance is
+// never shared with another site. Without this a visitor flagged in one test stays flagged in the next.
+let copies = 0;
+const workerFor = async env => env.worker ??= (await import('./worker.js?copy=' + ++copies)).default;
 
 const mk = (mode) => {
   const store = new Map();
@@ -38,7 +41,7 @@ globalThis.fetch = async (req) => {
   if (p === '/staff') return new Response('no', { status: 403 });
   return new Response(p === '/' || p === '/pricing' ? 'ok' : 'nope', { status: p === '/' || p === '/pricing' ? 200 : 404 });
 };
-const call = (env, path, ip, init = {}) => worker.fetch(
+const call = async (env, path, ip, init = {}) => (await workerFor(env)).fetch(
   new Request('https://site.test' + path, { ...init, headers: { 'cf-connecting-ip': ip, ...(init.headers || {}) } }), env, ctx);
 
 let fail = 0;
@@ -301,10 +304,10 @@ for (let i = 0; i < 3; i++) await call(env, '/pricing', '13.0.0.4', { headers: {
 ok('a fork that names itself is counted like its parent', (await call(env, '/', '13.0.0.4')).status === 403);
 
 // Stronger identity: network (ASN) + client fingerprint, for visitors that rotate addresses
-const callCf = (env, path, ip, cf, headers = {}) => {
+const callCf = async (env, path, ip, cf, headers = {}) => {
   const req = new Request('https://site.test' + path, { headers: { 'cf-connecting-ip': ip, ...headers } });
   Object.defineProperty(req, 'cf', { value: cf });
-  return worker.fetch(req, env, ctx);
+  return (await workerFor(env)).fetch(req, env, ctx);
 };
 const curl = { 'user-agent': 'curl/8.5.0', accept: '*/*' };
 const tls = { tlsVersion: 'TLSv1.3', tlsCipher: 'AEAD-AES256-GCM-SHA384', httpProtocol: 'HTTP/2' };
@@ -583,7 +586,7 @@ for (const p of ['/.svn/entries', '/db.sql', '/phpmyadmin']) await callCf(env, p
 env.store.set('seen:2000-01-01:9.9.9.1', '1'); // another day: must not be counted
 hooks.length = 0; logged.length = 0;
 const putsBefore = env.puts;
-await withHook(() => worker.scheduled(tomorrow, env, ctx));
+await withHook(async () => (await workerFor(env)).scheduled(tomorrow, env, ctx));
 let sum = logged.find(l => l.event === 'summary');
 ok('summary counts the day\'s flagged visitors', !!sum && sum.day === today && sum.flagged === 4 && sum.complete === true);
 ok('summary splits by severity', sum.bySeverity.MEDIUM === 3 && sum.bySeverity.HIGH === 1);
@@ -597,28 +600,28 @@ ok('summary text names no visitor address', !/37\.0\.0\./.test(JSON.stringify(ho
 ok('summary costs one list and no KV write', env.lists === 1 && env.puts === putsBefore);
 env.pageSize = 3;
 env.lists = 0; logged.length = 0;
-await withHook(() => worker.scheduled(tomorrow, env, ctx));
+await withHook(async () => (await workerFor(env)).scheduled(tomorrow, env, ctx));
 ok('summary follows the list cursor over several pages', logged.find(l => l.event === 'summary').flagged === 4 && env.lists === 2);
 env.pageSize = 1000;
 for (let i = 0; i < 5200; i++) env.store.set(`seen:${today}:10.${i >> 8}.${i & 255}.1`, '1');
 logged.length = 0; hooks.length = 0;
-await withHook(() => worker.scheduled(tomorrow, env, ctx));
+await withHook(async () => (await workerFor(env)).scheduled(tomorrow, env, ctx));
 sum = logged.find(l => l.event === 'summary');
 ok('summary stops after 5,000 markers and says the count is a minimum',
   sum.flagged === 5000 && sum.complete === false && hooks[0].text.includes('5000 or more visitors'));
 hooks.length = 0; logged.length = 0;
-await withHook(() => worker.scheduled({ scheduledTime: Date.parse('2001-01-02T00:10:00Z') }, env, ctx));
+await withHook(async () => (await workerFor(env)).scheduled({ scheduledTime: Date.parse('2001-01-02T00:10:00Z') }, env, ctx));
 ok('a day with no flags gives a short "no visitor flagged" summary', hooks.length === 1 && hooks[0].flagged === 0 &&
   hooks[0].day === '2001-01-01' && hooks[0].text.includes('no visitor flagged'));
 env = mk('shadow');
 env.DAILY_SUMMARY = 'on';
 logged.length = 0; hooks.length = 0;
-await withHook(() => worker.scheduled(tomorrow, env, ctx));
+await withHook(async () => (await workerFor(env)).scheduled(tomorrow, env, ctx));
 ok('without a webhook the summary is logged only', logged.some(l => l.event === 'summary') && hooks.length === 0);
 env = mk('shadow'); // DAILY_SUMMARY is "off" here
 env.ALERT_WEBHOOK = 'https://hook.test/x';
 env.puts = 0; hooks.length = 0; logged.length = 0;
-await withHook(async () => { await call(env, '/.git/HEAD', '37.0.1.1'); await worker.scheduled(tomorrow, env, ctx); });
+await withHook(async () => { await call(env, '/.git/HEAD', '37.0.1.1'); await (await workerFor(env)).scheduled(tomorrow, env, ctx); });
 ok('DAILY_SUMMARY off: no marker written, no summary sent',
   env.puts === 1 && ![...env.store.keys()].some(k => k.startsWith('seen:')) && !logged.some(l => l.event === 'summary') && hooks.length === 1);
 env = mk('block');
@@ -626,7 +629,7 @@ env.DAILY_SUMMARY = 'on';
 env.GUARD.list = async () => { throw new Error('KV down'); };
 logged.length = 0;
 let threw = false;
-try { await worker.scheduled(tomorrow, env, ctx); } catch { threw = true; }
+try { await (await workerFor(env)).scheduled(tomorrow, env, ctx); } catch { threw = true; }
 ok('summary fails quietly when KV is down', !threw && logged.some(l => l.event === 'error' && l.where === 'summary'));
 env = mk('block');
 env.DAILY_SUMMARY = 'on';
@@ -828,7 +831,7 @@ originOverride = null;
   e = mk('shadow'); e.DAILY_SUMMARY = 'on';
   await many(e, '40.1.8.1', 0, 50);
   logged.length = 0;
-  await worker.scheduled({ scheduledTime: Date.now() + 86400000 }, e, ctx);
+  await (await workerFor(e)).scheduled({ scheduledTime: Date.now() + 86400000 }, e, ctx);
   const sum = logged.find(l => l.event === 'summary');
   ok('the daily summary counts a burst under its own kind', !!sum && JSON.stringify(sum).includes('path guessing'));
 }
@@ -882,9 +885,10 @@ originOverride = null;
   ok('block mode is unchanged: a flagged visitor gets 403 on the decoy too', (await call(e, '/.env', '41.1.4.1')).status === 403);
   ok('an allowlisted address still never sees a decoy', (await call(mk('shadow'), '/.env', '9.9.9.9')).status === 404);
 
-  // KV down while a flagged visitor repeats a decoy: fail open.
+  // KV down while a flagged visitor repeats a decoy at another instance: fail open.
   e = mk('shadow');
   await call(e, '/.env', '41.1.5.1');
+  e.worker = null;
   e.GUARD.get = async () => { throw new Error('kv down'); };
   ok('KV failure on a repeated decoy request fails open', (await call(e, '/.env', '41.1.5.1')).status === 404);
 
@@ -1958,6 +1962,149 @@ ok('an allowlisted address may run a scanner', (await call(env, '/', '9.9.9.9'))
   for (let i = 0; i < 3; i++) await call(e, '/wp-config.php.bak', '93.0.0.3');
   ok('three strikes still flag with a longer memory', (await call(e, '/pricing', '93.0.0.3')).status === 403);
   ok('the flag itself still lasts BLOCK_SECONDS, not STRIKE_SECONDS', e.store.has('block:93.0.0.3'));
+}
+
+// ---- Real visitors must not be blocked by mistake ----------------------------------------------
+{
+  const browser = { 'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1',
+    'accept-language': 'en-US', 'sec-fetch-site': 'none', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' };
+  const flagged = (e, ip) => e.store.has('block:' + ip);
+  const strikes = (e, ip) => parseInt(e.store.get('strikes:' + ip) || '0', 10);
+
+  // Addresses browsers and phones ask for by themselves.
+  let e = mk('block');
+  for (let i = 0; i < 3; i++) await call(e, '/.well-known/appspecific/com.chrome.devtools.json', '94.0.0.1', { headers: browser });
+  for (const p of ['/.well-known/change-password', '/.well-known/assetlinks.json', '/.well-known/apple-app-site-association', '/.well-known'])
+    await call(e, p, '94.0.0.1', { headers: browser });
+  ok('misses under /.well-known/ are not strikes', strikes(e, '94.0.0.1') === 0 && !flagged(e, '94.0.0.1'));
+  await call(e, '/.well-known/security.txt', '94.0.0.2');
+  await call(e, '/.well-knownx/a', '94.0.0.2');
+  ok('security.txt and other dot paths still are', strikes(e, '94.0.0.2') === 2);
+
+  // A real GraphQL endpoint that refuses a signed-out visitor.
+  e = mk('block');
+  originOverride = p => p === '/graphql' ? new Response('no', { status: 403 }) : null;
+  for (let i = 0; i < 5; i++) await call(e, '/graphql', '94.0.1.1', { headers: browser });
+  ok('a refusal from a real /graphql is not a strike', strikes(e, '94.0.1.1') === 0);
+  originOverride = null;
+  await call(e, '/graphql', '94.0.1.2');
+  ok('a missing /graphql still is', strikes(e, '94.0.1.2') === 1);
+
+  // Decoys on addresses that real sites use: the site is asked first.
+  for (const p of ['/config.json', '/admin/login', '/wp-login.php']) {
+    e = mk('block');
+    originOverride = q => q === p ? new Response('real page', { status: 200 }) : null;
+    let r = await call(e, p, '94.0.2.1', { headers: browser });
+    ok(`${p}: a site that has it answers itself, nobody is flagged`, (await r.text()) === 'real page' && !flagged(e, '94.0.2.1'));
+    originOverride = q => q === p ? new Response('staff only', { status: 403 }) : null;
+    r = await call(e, p, '94.0.2.2', { headers: browser });
+    ok(`${p}: a refusal by the site is passed on, not replaced`, (await r.text()) === 'staff only' && !flagged(e, '94.0.2.2'));
+    originOverride = null;
+    const before = originCalls;
+    r = await call(e, p, '94.0.2.3');
+    ok(`${p}: a site without it gets the decoy and the flag`, r.status === 200 && (await r.text()) !== 'nope' && flagged(e, '94.0.2.3'));
+    ok(`${p}: the site is asked exactly once`, originCalls === before + 1);
+    ok(`${p}: an allowlisted address sees the site's own 404`, (await call(e, p, '9.9.9.9')).status === 404);
+  }
+  e = mk('shadow');
+  const first = await (await call(e, '/wp-login.php', '94.0.3.1')).text();
+  const second = await (await call(e, '/wp-login.php', '94.0.3.1')).text();
+  ok('shadow mode: the same decoy is served again to a flagged visitor', first.includes('loginform') && first === second);
+  e = mk('block'); e.HONEY_PATHS = '/admin/login';
+  originOverride = p => p === '/admin/login' ? new Response('real page', { status: 200 }) : null;
+  await call(e, '/admin/login', '94.0.3.2');
+  ok('a path the owner lists in HONEY_PATHS is always a decoy', flagged(e, '94.0.3.2'));
+  originOverride = null;
+  e = mk('block');
+  e.GUARD.put = async () => { throw new Error('KV write limit'); };
+  ok('KV write failure on a site-first decoy still answers', (await call(e, '/wp-login.php', '94.0.3.3')).status === 200);
+  e = mk('block'); delete e.HONEY_SECRET;
+  ok('no secret: a site-first decoy falls back to the site', (await call(e, '/wp-login.php', '94.0.3.4')).status === 404);
+
+  // Another website makes a visitor's browser ask for a decoy.
+  const image = { ...browser, 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'image' };
+  e = mk('block');
+  await call(e, '/.env', '94.0.4.1', { headers: image });
+  await call(e, '/wp-login.php', '94.0.4.1', { headers: image });
+  await call(e, '/.env', '94.0.4.1', { headers: { ...browser, 'sec-fetch-site': 'cross-site' } });
+  await call(e, '/.env', '94.0.4.1', { headers: { ...image, 'sec-fetch-site': 'same-origin' } });
+  for (const p of ['/a.sql', '/b.bak', '/c.zip', '/?u=http://169.254.169.254/']) await call(e, p, '94.0.4.1', { headers: image });
+  ok('a picture or link on another site cannot get a visitor flagged', !flagged(e, '94.0.4.1') && strikes(e, '94.0.4.1') === 0);
+  ok('and costs no KV write', e.puts === 0);
+  await call(e, '/.env', '94.0.4.2', { headers: browser });
+  ok('the same visitor opening the decoy directly is flagged', flagged(e, '94.0.4.2'));
+  const key = /dg_live_[a-f0-9]{32}/.exec(await (await call(mk('block'), '/.env', '94.0.4.3')).text())[0];
+  await call(e, '/?q=' + key, '94.0.4.4', { headers: image });
+  const form = 'k=' + key;
+  await call(e, '/contact', '94.0.4.4', { method: 'POST', body: form, headers: { ...browser, 'sec-fetch-site': 'cross-site', 'content-length': String(form.length) } });
+  ok('bait another page put in the address or a form flags nobody', !flagged(e, '94.0.4.4'));
+  await call(e, '/', '94.0.4.5', { headers: { ...image, authorization: 'Bearer ' + key } });
+  ok('bait in a sign-in header flags whatever the fetch headers say', flagged(e, '94.0.4.5'));
+  for (let i = 0; i < 3; i++) await call(e, '/', '94.0.4.6', { headers: { ...image, 'user-agent': 'sqlmap/1.8' } });
+  ok('a self-named tool is counted whatever the fetch headers say', flagged(e, '94.0.4.6'));
+
+  // One page with many dead pictures.
+  e = mk('block');
+  for (let i = 0; i < 80; i++) await call(e, `/img/${i}.jpg`, '94.0.5.1', { headers: { ...browser, 'sec-fetch-site': 'same-origin' } });
+  ok('80 missing pictures are not path guessing', !flagged(e, '94.0.5.1'));
+  for (let i = 0; i < 50; i++) await call(e, `/guess-${i}`, '94.0.5.2');
+  ok('50 missing pages still are', flagged(e, '94.0.5.2'));
+
+  // Same phone, same mobile network, different person.
+  const cf = { asn: 22394, country: 'US', tlsVersion: 'TLSv1.3' };
+  e = mk('block');
+  await callCf(e, '/.env', '94.0.6.1', cf, browser);
+  await callCf(e, '/old/brochure.zip', '94.0.6.2', cf, browser);
+  ok('one dead link does not flag a stranger with the same phone and network', flagged(e, '94.0.6.1') && !flagged(e, '94.0.6.2'));
+  await callCf(e, '/.env', '94.0.6.3', cf, { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64)' });
+  await callCf(e, '/old/brochure.zip', '94.0.6.4', cf, { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64)' });
+  ok('a tool that only claims to be a browser is still linked', flagged(e, '94.0.6.4'));
+}
+
+// ---- Counting while KV lags behind, and settings that make no sense ------------------------------
+{
+  // Workers KV caches "nothing there" for up to a minute, so a fresh strike may not be readable.
+  let e = mk('block');
+  e.GUARD.get = async () => null;
+  for (let i = 0; i < 3; i++) await call(e, '/x.bak', '95.0.0.1');
+  ok('strikes add up while KV still answers with the old value', (await call(e, '/', '95.0.0.1')).status === 403);
+
+  // A strike kept in memory while over budget must not hide the newer one in KV.
+  const realNow = Date.now;
+  let t = realNow();
+  Date.now = () => t;
+  e = mk('block'); e.KV_WRITES_PER_MINUTE = '0';
+  await call(e, '/x.bak', '95.0.0.2');
+  e.KV_WRITES_PER_MINUTE = '1000';
+  await call(e, '/x.bak', '95.0.0.2');
+  t += 61000; // the short copy has gone, KV is read again
+  await call(e, '/x.bak', '95.0.0.2');
+  ok('a strike counted over budget and later ones in KV add up', (await call(e, '/', '95.0.0.2')).status === 403);
+  t += 61000;
+  e.store.delete('block:95.0.0.2');
+  ok('deleting the KV record lifts a flag within a minute', (await call(e, '/', '95.0.0.2')).status !== 403);
+
+  for (const [set, seconds] of [['abc', 3600], ['5', 60], ['7200', 7200]]) {
+    e = mk('block'); e.BLOCK_SECONDS = set;
+    let ttl;
+    e.GUARD.put = async (k, v, o) => { if (k.startsWith('block:')) ttl = o.expirationTtl; };
+    await call(e, '/.env', '95.0.0.3');
+    ok(`BLOCK_SECONDS = "${set}" flags for ${seconds} seconds`, ttl === seconds);
+  }
+  Date.now = realNow;
+
+  e = mk('block'); e.HONEY_SECRET = '';
+  ok('an empty HONEY_SECRET serves no bait', (await call(e, '/.env', '95.0.0.4')).status === 404);
+  ok('and says so in the log', logged.some(l => l.event === 'error' && /HONEY_SECRET is not set/.test(l.error)));
+
+  e = mk('block');
+  await call(e, '/.env', '95.0.0.5');
+  ok('a refusal is never cached', (await call(e, '/', '95.0.0.5')).headers.get('cache-control') === 'no-store');
+
+  e = mk('block');
+  const start = performance.now();
+  await call(e, '/' + 'z'.repeat(15000), '95.0.0.6');
+  ok('a very long address does not use up the CPU time', performance.now() - start < 150);
 }
 
 process.exit(fail ? 1 : 0);

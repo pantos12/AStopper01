@@ -47,6 +47,9 @@
 //  19. Notices a walk through numbered records: 30 different numbers in a row on one route
 //      (/invoice/1, /invoice/2 ... or ?invoice=1, 2, 3 ...) from one visitor within a minute.
 //      One strike, at most once in ten minutes per visitor, never a flag by itself.
+//  20. Leaves real visitors alone where it can tell: a decoy or probe address that another page
+//      made the browser ask for flags nobody, and the decoys on addresses real sites use
+//      (/wp-login.php, /admin/login, /config.json) answer only when the site has nothing there.
 //
 // Bindings: GUARD (KV namespace). Secret: HONEY_SECRET. Vars: see wrangler.toml.
 
@@ -89,11 +92,25 @@ const DECOYS = {
   '/.vscode/mcp.json': 'mcp',
 };
 
+// Decoys on addresses that real sites use too: a WordPress sign-in, an admin sign-in, the settings
+// file of a single-page app. Answering these without looking would lock the owner out of the site
+// or break the page for everyone. The site is therefore asked first, and the decoy answers only
+// when the site has nothing there (404 or 410). A path the owner lists in HONEY_PATHS is always a
+// decoy.
+const SITE_FIRST = new Set(['/config.json', '/admin/login', '/wp-login.php']);
+const siteFirst = (env, path) => SITE_FIRST.has(path) && !honeyPaths(env).includes(path);
+
 // Paths that only a scanner asks for. A 404 on one of these counts as a strike.
 const PROBE =
-  /(^\/\.[a-z])|\.(env|sql|bak|old|zip|tar|gz|pem|key|ya?ml|ini|log)$|\/(wp-admin|wp-content|phpmyadmin|cgi-bin|actuator|server-status|vendor\/phpunit|debug|swagger|graphql|_profiler|telescope|\.well-known\/security)|(id_rsa|credentials|secrets?|passwd)|(zz+[-_]?not?[-_]?exist|non-?existent)/i;
+  /(^\/\.(?!well-known(\/|$))[a-z])|\.(env|sql|bak|old|zip|tar|gz|pem|key|ya?ml|ini|log)$|\/(wp-admin|wp-content|phpmyadmin|cgi-bin|actuator|server-status|vendor\/phpunit|debug|swagger|graphql|_profiler|telescope|\.well-known\/security)|(id_rsa|credentials|secrets?|passwd)|(zz[-_]?not?[-_]?exist|non-?existent)/i;
 // The last group is the "does this site answer 404 properly?" check that agent frameworks send
 // before mapping a site: a made-up path such as /zzz-nonexistent-xyz123.
+// Not counted: other addresses under /.well-known/. Browsers, phones and password managers ask
+// for several of those by themselves, on every page load in the case of developer tools.
+
+// A real GraphQL endpoint answers 403 to a visitor whose session has run out, and the page then
+// asks again and again. There only "not found" is a scanner's miss.
+const REFUSES_PEOPLE = /\/graphql(\/|$)/i;
 
 // Stored data left on a web server by mistake: database files, saved-session files, dumps and
 // further archive types, and anything under a /backup or /backups folder. Agents ask for these
@@ -233,13 +250,28 @@ const isSensitive = (env, path) => inPathList(env.SENSITIVE_PATHS, path);
 // Remembers, in memory only, the last request each visitor sent to a sensitive path. Returns
 // true when this request follows a failed one and differs from it.
 function changedRetry(req, visitor, path, status) {
-  const key = 'retry:' + visitor + ' ' + path;
+  const key = 'retry:' + visitor + ' ' + pathHash(path); // numbers, so long addresses cost no memory
   const prev = memoryGet(key);
-  const shape = req.method + ' ' + new URL(req.url).search + ' ' + (req.headers.get('content-length') || '');
+  const shape = pathHash(req.method + ' ' + new URL(req.url).search + ' ' + (req.headers.get('content-length') || ''));
   const now = Date.now();
   const hit = !!prev && prev.failed && prev.shape !== shape && now - prev.struckAt >= 600000;
   memoryPut(key, { shape, failed: status >= 400, struckAt: hit ? now : prev ? prev.struckAt : 0 }, 600);
   return hit;
+}
+
+// ---- Requests another page made the browser send ------------------------------------------------
+// Any page on the internet can show a picture whose address is /.env on this site, or link to it.
+// Every real visitor of that page would then open a decoy without knowing, and a few such pages
+// could get many people blocked. Browsers say when this happens: Sec-Fetch-Site is "cross-site",
+// or Sec-Fetch-Dest names a picture, script, frame and so on. Such a request never flags anyone
+// for the address it asks for or the form it sends. An attack tool can send the same headers to
+// stay unflagged for its probing; bait it uses in a sign-in header or cookie still flags it.
+// Not covered: a link on one of the site's own pages, and browsers from before 2023 that do not
+// send these headers.
+function steered(req) {
+  const dest = req.headers.get('sec-fetch-dest');
+  return req.headers.get('sec-fetch-site') === 'cross-site' ||
+    (!!dest && dest !== 'document' && dest !== 'empty');
 }
 
 function decoded(text) {
@@ -274,6 +306,7 @@ const hexToB64 = hex => btoa(String.fromCharCode(...hex.match(/../g).map(h => pa
 const b64ToHex = b64 => [...atob(b64)].map(c => c.charCodeAt(0).toString(16).padStart(2, '0')).join('');
 
 async function hmacHex(secret, msg) {
+  if (!secret) throw new Error('HONEY_SECRET is not set'); // never hand out bait anyone could forge
   const key = await crypto.subtle.importKey(
     'raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const sig = await crypto.subtle.sign('HMAC', key, enc.encode(msg));
@@ -354,12 +387,17 @@ function visitorKey(ip) {
 // instead, without the ones that vary from request to request. Many innocent people share a
 // fingerprint (same provider, same browser), so it is never blocked on its own; it only makes
 // strikes add up across addresses. Returns null when the network is unknown or IDENTITY is "off".
+// Also null for a request that looks like an everyday browser in full (user-agent, language and
+// fetch headers): everyone with the same phone on the same mobile network would share one
+// fingerprint, and after one of them was flagged a single dead link would block the next.
 const VARYING_HEADER =
   /^(cf-|x-forwarded-|content-|if-|sec-fetch-|true-client-ip$|forwarded$|cookie$|authorization$|x-api-key$|referer$|origin$|range$|host$|cache-control$|pragma$|upgrade-insecure-requests$|purpose$|priority$)/;
 
 async function fingerprint(req, env) {
   const cf = req.cf;
   if ((env.IDENTITY || 'on') === 'off' || !cf || cf.asn == null) return null;
+  if (/^mozilla\//i.test(req.headers.get('user-agent') || '') &&
+      req.headers.get('accept-language') && req.headers.get('sec-fetch-mode')) return null;
   const names = [...req.headers.keys()]
     .filter(n => !VARYING_HEADER.test(n) && !SOURCE_HEADERS.includes(n)).sort();
   const parts = [
@@ -563,6 +601,10 @@ async function store(env, key, value, seconds, share = 1, metadata) {
       const options = { expirationTtl: seconds };
       if (metadata) options.metadata = metadata;
       await env.GUARD.put(key, value, options);
+      // KV may go on answering with the old value (or "nothing there") for up to a minute, so
+      // this instance keeps its own copy that long. It also replaces an older copy kept here
+      // while over budget, which would otherwise hide the new value and stop the count.
+      memoryPut(key, value, Math.min(seconds, 60));
       return;
     } catch (err) {
       logError('kv write, kept in memory', err);
@@ -591,6 +633,13 @@ function strikeSeconds(env) {
   return Number.isFinite(n) ? Math.min(86400, Math.max(60, n)) : 600;
 }
 
+// How long a flag lasts. Workers KV refuses anything under a minute, and a value that is not a
+// number would otherwise become a flag that never ends.
+function blockSeconds(env) {
+  const n = parseInt(env.BLOCK_SECONDS || '3600', 10);
+  return Number.isFinite(n) ? Math.max(60, n) : 3600;
+}
+
 // The delay for a flagged visitor: TARPIT_MS, a quarter shorter or longer at random. A delay
 // that is the same to the millisecond on every answer is itself a mark of a trap, and timing
 // is one of the things an attacking tool can measure.
@@ -608,13 +657,14 @@ const BLOCK_ANSWERS = { '400': 'Bad Request', '403': 'Forbidden', '404': 'Not Fo
 function refuse(env) {
   const wanted = String(env.BLOCK_STATUS || '403').trim();
   const status = Object.hasOwn(BLOCK_ANSWERS, wanted) ? wanted : '403';
-  return new Response(BLOCK_ANSWERS[status], { status: Number(status) });
+  // no-store: a refusal must not be kept by a browser or proxy and outlive the flag.
+  return new Response(BLOCK_ANSWERS[status], { status: Number(status), headers: { 'cache-control': 'no-store' } });
 }
 
 // ---- Logs ------------------------------------------------------------------------------------
 // Every line the Worker logs is one JSON object that starts with the same three fields, so a log
 // tool can pick the lines out with one filter: app ("astopper01"), event ("flag", "summary",
-// "budget" or "error") and time. Returns the object that was logged.
+// "budget", "embedded" or "error") and time. Returns the object that was logged.
 function log(fields) {
   const line = { app: 'astopper01', event: fields.event, time: new Date().toISOString(), ...fields };
   console.log(JSON.stringify(line));
@@ -717,7 +767,8 @@ async function flag(env, ctx, req, visitor, reason, severity, seconds) {
   alertOut(env, ctx, event);
 }
 
-const PASS = 'pass';             // send to the origin, do not count strikes
+const PASS = 'pass';             // send to the origin and leave the visitor alone
+const PASS_FLAGGED = 'flagged';  // send to the origin; already flagged, shadow mode
 const PASS_AND_COUNT = 'count';  // send to the origin, then count scanner-style misses
 
 function logError(where, err) {
@@ -738,6 +789,10 @@ function logError(where, err) {
 const bursts = new Map(); // visitor -> { start, seen: Set of path hashes, missed }
 const BURST_VISITORS = 2000;
 
+// Pictures, styles, scripts and fonts are not counted: one page with many dead pictures, or a tab
+// left open while the site was updated, asks for dozens of missing ones by itself.
+const PAGE_PART = /\.(png|jpe?g|gif|webp|avif|svg|ico|css|m?js|map|woff2?|ttf|otf|eot|mp[34]|webm)$/i;
+
 function pathHash(path) {
   let h = 2166136261;
   for (let i = 0; i < path.length; i++) h = Math.imul(h ^ path.charCodeAt(i), 16777619);
@@ -747,7 +802,7 @@ function pathHash(path) {
 // Returns { paths, missed } when this request completes a burst, otherwise null.
 function guessingBurst(env, visitor, path, status) {
   const size = parseInt(env.BURST_PATHS || '50', 10);
-  if (!(size >= 10)) return null; // off, or too low to be safe
+  if (!(size >= 10) || PAGE_PART.test(path)) return null; // off, too low to be safe, or no guess
   const now = Date.now();
   let b = bursts.get(visitor);
   if (!b || now - b.start >= 60000) {
@@ -856,16 +911,17 @@ function writeMisses(env, visitor, method, status) {
 // 405, count as ONE strike, at most once in ten minutes, so this never flags anyone by itself.
 // OPTIONS is not counted: browsers send it on their own before a cross-site request.
 // METHOD_SWEEP = "off" switches it off. Counted in this Worker instance's memory only.
-const sweeps = new Map(); // visitor -> { start, path, methods }
+const sweeps = new Map(); // visitor -> { start, path: hash, methods }
 
 // Returns the methods tried (sorted) when this request completes a sweep, otherwise null.
 function methodSweep(env, visitor, method, path, status) {
   if ((env.METHOD_SWEEP || 'on').toLowerCase() === 'off') return null;
   if (!WRITE_METHODS.has(method) || (status !== 404 && status !== 405)) return null;
   const now = Date.now();
+  const h = pathHash(path);
   let s = sweeps.get(visitor);
-  if (!s || s.path !== path || now - s.start >= 60000) {
-    s = { start: now, path, methods: new Set() };
+  if (!s || s.path !== h || now - s.start >= 60000) {
+    s = { start: now, path: h, methods: new Set() };
     sweeps.delete(visitor); // re-insert so the oldest entry is always first
     sweeps.set(visitor, s);
     if (sweeps.size > BURST_VISITORS) sweeps.delete(sweeps.keys().next().value);
@@ -1114,12 +1170,14 @@ async function fileDate(secret, path, now = Date.now()) {
 // The answer for a decoy path, or null when the path is not a decoy. The bait in it belongs to
 // this visitor. `first` is false when the visitor is already flagged and asks again: the record
 // of who holds the bait is then written only if it is missing, so repeats cost no KV write.
-async function decoy(env, path, visitor, first, method) {
+// `record` is false for a request another page sent: none is written then, so a picture shown to
+// thousands of people cannot use up the write budget.
+async function decoy(env, path, visitor, first, method, record = true) {
   const honey = honeyPaths(env).includes(path);
   const kind = DECOYS[path] || (honey ? 'login' : undefined);
   if (!kind) return null;
   const fresh = NO_BAIT.has(kind) ? {} : await mintBait(env.HONEY_SECRET, visitor);
-  if (fresh.ref && (first || !(await load(env, 'bait:' + fresh.ref)))) {
+  if (fresh.ref && record && (first || !(await load(env, 'bait:' + fresh.ref)))) {
     await store(env, 'bait:' + fresh.ref, visitor, 60 * 60 * 24 * 30);
   }
   const repo = (kind === 'ref' || kind === 'packed' || kind === 'gitlog') ? await fakeRepo(env.HONEY_SECRET) : null;
@@ -1136,12 +1194,27 @@ async function decoy(env, path, visitor, first, method) {
   return { honey, response: new Response(body, { status: 200, headers }) };
 }
 
+// Answers a decoy path, slowly, and flags the visitor unless that has happened already or another
+// page sent the browser here. Returns null when the path is not a decoy.
+async function trap(req, env, ctx, visitor, path, flagged) {
+  const sentHere = steered(req);
+  const found = await decoy(env, path, visitor, !flagged, req.method, !sentHere);
+  if (!found) return null;
+  if (sentHere) {
+    log({ event: 'embedded', severity: 'INFO', reason: 'decoy asked for by another page, visitor not flagged', visitor, path });
+  } else if (!flagged) {
+    await flag(env, ctx, req, visitor,
+      found.honey ? 'opened decoy listed in robots.txt or a hidden link' : 'opened decoy', 'MEDIUM', blockSeconds(env));
+  }
+  await sleep(tarpitMs(env));
+  return found.response;
+}
+
 // Decides what to do before the origin is contacted. Returns a Response to answer directly,
-// or PASS / PASS_AND_COUNT. May throw (KV outage, missing secret); the caller then fails open.
+// or one of the PASS values. May throw (KV outage, missing secret); the caller then fails open.
 async function guard(req, env, ctx, visitor, ip, path) {
   const url = new URL(req.url);
   const blockMode = (env.MODE || 'shadow') === 'block';
-  const base = parseInt(env.BLOCK_SECONDS || '3600', 10);
   const allow = (env.ALLOW_IPS || '').split(',').map(s => s.trim()).filter(Boolean);
 
   if (allow.includes(ip)) return PASS;
@@ -1154,42 +1227,34 @@ async function guard(req, env, ctx, visitor, ip, path) {
     }
     // Shadow mode: watch, do not block. A decoy keeps answering, and with the same content, so
     // a second look does not show the visitor that the first answer was a trap.
-    const again = await decoy(env, path, visitor, false, req.method);
-    if (!again) return PASS;
-    await sleep(tarpitMs(env));
-    return again.response;
+    return (!siteFirst(env, path) && await trap(req, env, ctx, visitor, path, true)) || PASS_FLAGGED;
   }
 
   // 2. Is someone using bait we handed out earlier (key or password)? Check URL, headers and
   //    small bodies, so a bait password sent to any real sign-in form or API is caught.
   const auth = req.headers.get('authorization') || '';
-  let haystack = url.search + ' ' + auth + ' ' + basicAuth(auth) + ' ' +
+  let haystack = auth + ' ' + basicAuth(auth) + ' ' +
     (req.headers.get('x-api-key') || '') + ' ' +
     (req.headers.get('cookie') || '');
-  const len = parseInt(req.headers.get('content-length') || '0', 10);
-  if (req.method !== 'GET' && req.method !== 'HEAD' && len > 0 && len < 8192) {
-    haystack += ' ' + await req.clone().text();
+  if (!steered(req)) { // another page can choose the address and the form, not these headers
+    haystack += ' ' + url.search;
+    const len = parseInt(req.headers.get('content-length') || '0', 10);
+    if (req.method !== 'GET' && req.method !== 'HEAD' && len > 0 && len < 8192) {
+      haystack += ' ' + await req.clone().text();
+    }
   }
   const used = await findBait(env.HONEY_SECRET, haystack);
   if (used) {
     const origin = await load(env, 'bait:' + used.ref) ||
       (used.legacyKey ? await load(env, used.legacyKey) : null); // keys handed out by older versions
     await flag(env, ctx, req, visitor,
-      `used ${used.what} (first handed to ${origin || 'unknown'})`, 'HIGH', base * 24);
+      `used ${used.what} (first handed to ${origin || 'unknown'})`, 'HIGH', blockSeconds(env) * 24);
     await sleep(tarpitMs(env));
     return blockMode ? refuse(env) : new Response('Unauthorized', { status: 401 });
   }
 
   // 3. Decoy path: hand out fresh bait, flag, answer slowly.
-  const found = await decoy(env, path, visitor, true, req.method);
-  if (found) {
-    await flag(env, ctx, req, visitor,
-      found.honey ? 'opened decoy listed in robots.txt or a hidden link' : 'opened decoy', 'MEDIUM', base);
-    await sleep(tarpitMs(env));
-    return found.response;
-  }
-
-  return PASS_AND_COUNT;
+  return (!siteFirst(env, path) && await trap(req, env, ctx, visitor, path, false)) || PASS_AND_COUNT;
 }
 
 // 4. Count scanner-style misses, self-named attack tools, localhost claims on refused requests,
@@ -1210,8 +1275,9 @@ async function countStrike(req, env, ctx, visitor, path, status) {
   const ua = decoded(req.headers.get('user-agent') || '');
   const namedTool = TOOL_UA.test(ua) || SCANNER_UA.test(ua) || TOOL_NAME.test(ua) || TOOL_PATH.test(target) ||
     (status >= 400 && status < 500 && TOOL_NAME.test(target));
+  if (steered(req) && !TOOL_UA.test(ua) && !SCANNER_UA.test(ua) && !TOOL_NAME.test(ua)) return;
   const metadata = METADATA_ADDR.test(target);
-  const probe = (status === 404 || status === 403) &&
+  const probe = (status === 404 || (status === 403 && !REFUSES_PEOPLE.test(path))) &&
     (PROBE.test(path) || DATA_PROBE.test(path) || (aiProbesOn(env) && AI_PROBE.test(path)));
   const spoof = (status === 401 || status === 403) && claimsLoopback(req);
   const sensitive = isSensitive(env, path);
@@ -1221,7 +1287,7 @@ async function countStrike(req, env, ctx, visitor, path, status) {
   if (burst) {
     await flag(env, ctx, req, visitor,
       `path guessing: ${burst.paths} different paths in under a minute, ${burst.missed} refused or missing`,
-      'MEDIUM', parseInt(env.BLOCK_SECONDS || '3600', 10));
+      'MEDIUM', blockSeconds(env));
     return;
   }
   const mix = clientMix(env, visitor, ua);
@@ -1238,7 +1304,7 @@ async function countStrike(req, env, ctx, visitor, path, status) {
   const k = 'strikes:' + visitor;
   const n = parseInt((await load(env, k)) || '0', 10) + 1;
   const limit = parseInt(env.STRIKE_LIMIT || '3', 10);
-  const block = parseInt(env.BLOCK_SECONDS || '3600', 10);
+  const block = blockSeconds(env);
 
   // The same client seen from other addresses. The shared count lives in memory only, so it
   // costs no KV write; a flagged client's fingerprint is looked up only when a strike happens.
@@ -1297,6 +1363,14 @@ export default {
 
     // Real traffic goes to the origin, exactly once. Errors from the origin itself are not ours to hide.
     const res = await fetch(req);
+    if (verdict !== PASS && siteFirst(env, path) && (res.status === 404 || res.status === 410)) {
+      try {
+        const answer = await trap(req, env, ctx, visitor, path, verdict === PASS_FLAGGED);
+        if (answer) return answer;
+      } catch (err) {
+        logError('decoy', err);
+      }
+    }
     if (verdict === PASS_AND_COUNT) {
       try {
         await countStrike(req, env, ctx, visitor, path, res.status);

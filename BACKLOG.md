@@ -121,8 +121,17 @@ One or two items are taken per automatic run, top first unless research says oth
       answered 404 or 405 on one path within a minute is one strike, at most one in ten
       minutes (`METHOD_SWEEP`, on by default) (2026-12-24, twenty-eighth run; source: alphasec,
       logged earlier).
+- [x] Review before the first merge to main (2026-12-25). Fixed: misses under `/.well-known/` and
+      refusals by a real `/graphql` counted as strikes; decoys replaced a real `/wp-login.php`,
+      `/admin/login` or `/config.json`; another website could get visitors flagged with an embedded
+      picture or link; a page with many missing pictures counted as path guessing; people with the
+      same phone and mobile network shared one fingerprint; strikes could be lost while KV lagged
+      or after a spell over budget; a very long address could use up the CPU limit; an unreadable
+      `BLOCK_SECONDS` gave a flag that never ended; refusals could be cached.
 
 ## Open
+
+Before adding a signal, write down which real visitor could trigger it and add a test for that visitor.
 
 - [ ] Optional push of flagged addresses into a Cloudflare WAF IP list so blocking happens at the
       edge without the Worker.
@@ -226,8 +235,7 @@ One or two items are taken per automatic run, top first unless research says oth
 - [ ] Path-guessing follow-ups. Decisions for Djuro: keep the default at 50 paths (the other
       published rule is 100 paths and 50 errors, which flags later but is safer for sites with
       many dead links), and whether search crawlers he relies on need an `ALLOW_IPS` entry.
-      Not done: a count shared between Worker instances; skipping static files (a page with
-      dozens of broken images would count).
+      Not done: a count shared between Worker instances.
 - [ ] Rhythm signal: a short run of requests about a second apart, then a pause of about half
       a minute, repeated. Weak on its own and needs per-request timing in memory; a possible
       half strike next to other signals. (Source: Unit 42 as summarised by Armorer Labs,
@@ -428,13 +436,6 @@ One or two items are taken per automatic run, top first unless research says oth
 - [ ] Count per sign-in token, not per address: advice to rate-limit by `Authorization` header
       or session cookie. Out of scope for a decoy Worker (it would have to remember tokens);
       README points to a Cloudflare rate-limiting rule instead. (Source: Cloudflare, 22 December.)
-- [ ] Possible false strikes on `/.well-known/`: every path that starts with a dot counts as a
-      scanner-style miss when the site answers 404, and browsers, phones and password managers
-      ask for some `/.well-known/` addresses by themselves (the change-password address, app-link
-      files, a browser's developer-tools file). Three in ten minutes from one visitor is
-      unlikely but they add to other strikes. Proposed: do not count `/.well-known/` misses
-      except the ones scanners want. Decision for Djuro, since it loosens an existing rule.
-      (Source: code review during the twenty-fourth run, not outside research.)
 - [ ] More renamed copies named in a vendor summary: CORVID (new here; ScopeWeaver and AntiFox
       are already in the user-agent list). Not added: no source gives what it sends, and it is
       an ordinary word. (Source: Cyderes.)
