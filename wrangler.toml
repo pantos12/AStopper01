@@ -8,12 +8,39 @@ routes = [{ pattern = "example.com/*", zone_name = "example.com" }]
 # Create with: npx wrangler kv namespace create GUARD   then paste the id here.
 kv_namespaces = [{ binding = "GUARD", id = "PASTE_KV_NAMESPACE_ID" }]
 
+# Runs the daily summary shortly after midnight UTC (logged, and sent to ALERT_WEBHOOK if set).
+[triggers]
+crons = ["10 0 * * *"]
+
 [vars]
-MODE = "shadow"          # "shadow" logs only, "block" returns 403 to flagged visitors
+MODE = "shadow"          # "shadow" logs only, "block" refuses flagged visitors (see BLOCK_STATUS)
 BLOCK_SECONDS = "3600"   # block length after a decoy hit; planted-key use blocks 24x longer
 STRIKE_LIMIT = "3"       # scanner-style 404s within 10 minutes before flagging
-TARPIT_MS = "3000"       # delay added to every answer a flagged visitor gets
+STRIKE_SECONDS = "600"   # how long a strike is remembered, in seconds (60 to 86400); a larger value lets strikes from bursts hours apart add up, at more risk of flagging an innocent visitor
+TARPIT_MS = "3000"       # delay added to every answer a flagged visitor gets, a quarter shorter or longer at random
 ALLOW_IPS = ""           # comma-separated IPs of your own scanners and monitors
 ALERT_WEBHOOK = ""       # Slack or Teams incoming-webhook URL (optional)
+DAILY_SUMMARY = "on"     # "off" stops the daily summary and the one extra KV write per flag it needs
+KV_WRITES_PER_MINUTE = "20"  # cap on KV writes per minute; past it the guard counts in memory
+KV_WRITES_PER_DAY = "800"     # cap on KV writes per day (free plan allows 1,000)
+BAIT_USER = "svc_deploy"      # user name shown next to the bait password; pick one no real account uses
+HONEY_HINTS = "robots"        # "robots" lists honey paths in robots.txt; "all" also adds a hidden link to HTML pages; "off" changes nothing
+HONEY_PATHS = "/internal/admin,/backup.sql,/api/v1/admin/keys"  # decoy paths to advertise; use ones that fit your site and that nothing real uses
+IDENTITY = "on"               # "on" links strikes across addresses by network and client fingerprint; "off" uses the address alone
+SENSITIVE_PATHS = ""          # your own sensitive routes, e.g. "/api/users,/api/export,/admin/api/*"; a refusal or a changed retry after an error there is a strike. Not for sign-in pages
+BLOCK_STATUS = "403"          # what block mode answers: "403" Forbidden, or "404" Not Found so a refused agent sees nothing worth working on, or "400" Bad Request so it reads as the agent's own mistake
+BURST_PATHS = "50"            # different paths one visitor may ask for in a minute; at that number, if four in five were refused or missing, the visitor is flagged. "0" switches it off; values under 10 are ignored
+CLIENT_MIX = "on"             # one strike (never a flag by itself) when one address makes 20 requests in a minute as three or more kinds of command-line client; "off" switches it off
+WRITE_MISSES = "60"           # POST, PUT, PATCH or DELETE requests one visitor may send in a minute that are answered 404 or 405; reaching it is one strike. "0" switches it off; values under 10 count as off
+METHOD_SWEEP = "on"           # one strike (never a flag by itself, at most one in ten minutes) when one visitor tries three different write methods (POST, PUT, PATCH, DELETE) on one path within a minute and each is answered 404 or 405; "off" switches it off
+UNSIGNED_TOKEN = "on"         # one strike per request that carries a sign-in token (JWT) whose first part says it is not signed (alg "none"), in the Authorization header or a jwt/token/access_token/id_token query value; "off" switches it off
+LOGIN_PATHS = ""              # your sign-in, password-reset or token routes, e.g. "/login,/api/auth/*"; empty switches the sign-in check off
+LOGIN_BURST = "30"            # POST requests one visitor may send to LOGIN_PATHS in a minute; reaching it is one strike. "0" switches it off; values under 10 count as off
+LOGIN_BROWSER_ONLY = "off"    # "on" only if nothing but browsers uses your sign-in form: a POST to LOGIN_PATHS without any browser header (language, Sec-Fetch) is then one strike, at most one a minute. Leave "off" if a mobile app or an API client signs in
+
+UA_SWITCH = "on"              # one strike (never a flag by itself, at most one in ten minutes) when a request your site refused to a script (curl, Python and so on) comes back within a minute for the same path calling itself a browser; "off" switches it off
+ID_WALK = "30"                # different record numbers in a row (/invoice/1, /invoice/2 ... or ?invoice=1, 2 ...) one visitor may fetch on one route in a minute; reaching it is one strike, at most one in ten minutes. "0" switches it off; values under 10 count as off
+AI_PROBES = "on"              # count a 404 or 403 on the addresses of open AI services (/mcp, /v1/models, /api/tags and similar) as a scanner-style miss; "off" stops that
+SENSITIVE_READS = "120"       # GET requests one visitor may have answered in a minute on the routes in SENSITIVE_PATHS; reaching it is one strike, at most one in ten minutes. "0" switches it off; values under 10 count as off
 
 # Secret, set once with hidden input:  npx wrangler secret put HONEY_SECRET
