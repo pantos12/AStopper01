@@ -1916,4 +1916,48 @@ ok('an allowlisted address may run a scanner', (await call(env, '/', '9.9.9.9'))
   ok('an ordinary browser is not a strike', strikes(e, '91.0.0.15') === 0);
 }
 
+// HEAD on a decoy: headers and size like the file, no content, and still a flag.
+{
+  let e = mk('block');
+  const got = await call(e, '/.env', '92.0.0.1');
+  const size = new TextEncoder().encode(await got.text()).length;
+  e = mk('block');
+  const head = await call(e, '/.env', '92.0.0.1', { method: 'HEAD' });
+  ok('HEAD on a decoy answers 200 with no content', head.status === 200 && (await head.text()) === '');
+  ok('HEAD on a decoy gives the size the file has', head.headers.get('content-length') === String(size) && size > 0);
+  ok('HEAD on a decoy keeps the file headers', !!head.headers.get('last-modified') && !!head.headers.get('content-type'));
+  ok('HEAD on a decoy flags the visitor', (await call(e, '/pricing', '92.0.0.1')).status === 403);
+  ok('GET on a decoy still carries the file', size > 0 && got.headers.get('content-type') === head.headers.get('content-type'));
+
+  e = mk('shadow');
+  await call(e, '/.env', '92.0.0.2');
+  const again = await call(e, '/.env', '92.0.0.2', { method: 'HEAD' });
+  ok('shadow mode: a flagged visitor\'s HEAD on a decoy has no content either', again.status === 200 && (await again.text()) === '');
+
+  e = mk('block');
+  const page = await call(e, '/wp-login.php', '92.0.0.3', { method: 'HEAD' });
+  ok('HEAD on a decoy page has no content and no file date', (await page.text()) === '' && !page.headers.get('last-modified'));
+  const before = originCalls;
+  await call(e, '/pricing', '92.0.0.4', { method: 'HEAD' });
+  ok('HEAD on an ordinary page still goes to the site', originCalls === before + 1);
+}
+
+// STRIKE_SECONDS: how long a strike is remembered.
+{
+  const ttls = e => { const seen = []; const put = e.GUARD.put; e.GUARD.put = async (k, v, o) => { if (k.startsWith('strikes:')) seen.push(o.expirationTtl); return put(k, v, o); }; return seen; };
+  let e = mk('block');
+  let seen = ttls(e);
+  await call(e, '/wp-config.php.bak', '93.0.0.1');
+  ok('a strike is remembered ten minutes by default', seen.length === 1 && seen[0] === 600);
+  for (const [set, want] of [['21600', 21600], ['5', 60], ['999999', 86400], ['abc', 600], ['', 600]]) {
+    e = mk('block'); e.STRIKE_SECONDS = set; seen = ttls(e);
+    await call(e, '/wp-config.php.bak', '93.0.0.2');
+    ok(`STRIKE_SECONDS = "${set}" remembers a strike ${want} seconds`, seen.length === 1 && seen[0] === want);
+  }
+  e = mk('block'); e.STRIKE_SECONDS = '21600';
+  for (let i = 0; i < 3; i++) await call(e, '/wp-config.php.bak', '93.0.0.3');
+  ok('three strikes still flag with a longer memory', (await call(e, '/pricing', '93.0.0.3')).status === 403);
+  ok('the flag itself still lasts BLOCK_SECONDS, not STRIKE_SECONDS', e.store.has('block:93.0.0.3'));
+}
+
 process.exit(fail ? 1 : 0);

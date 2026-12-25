@@ -583,6 +583,14 @@ async function load(env, key) {
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// How long a strike is remembered. Ten minutes by default. Attack agents work in short bursts
+// with long pauses between them, so a longer memory (STRIKE_SECONDS, up to a day) lets strikes
+// from separate bursts add up; it also gives an innocent visitor's stray strikes longer to meet.
+function strikeSeconds(env) {
+  const n = parseInt(env.STRIKE_SECONDS || '600', 10);
+  return Number.isFinite(n) ? Math.min(86400, Math.max(60, n)) : 600;
+}
+
 // The delay for a flagged visitor: TARPIT_MS, a quarter shorter or longer at random. A delay
 // that is the same to the millisecond on every answer is itself a mark of a trap, and timing
 // is one of the things an attacking tool can measure.
@@ -1106,7 +1114,7 @@ async function fileDate(secret, path, now = Date.now()) {
 // The answer for a decoy path, or null when the path is not a decoy. The bait in it belongs to
 // this visitor. `first` is false when the visitor is already flagged and asks again: the record
 // of who holds the bait is then written only if it is missing, so repeats cost no KV write.
-async function decoy(env, path, visitor, first) {
+async function decoy(env, path, visitor, first, method) {
   const honey = honeyPaths(env).includes(path);
   const kind = DECOYS[path] || (honey ? 'login' : undefined);
   if (!kind) return null;
@@ -1119,6 +1127,12 @@ async function decoy(env, path, visitor, first) {
     await siteFiller(env.HONEY_SECRET));
   const headers = { 'content-type': type, 'cache-control': 'no-store' };
   if (!PAGE_KINDS.has(kind)) headers['last-modified'] = await fileDate(env.HONEY_SECRET, path);
+  // HEAD is how a tool checks that a file is there before fetching it. A web server answers it
+  // with the file's headers and size and no content, so the decoy does the same.
+  if (method === 'HEAD') {
+    headers['content-length'] = String(new TextEncoder().encode(body).length);
+    return { honey, response: new Response(null, { status: 200, headers }) };
+  }
   return { honey, response: new Response(body, { status: 200, headers }) };
 }
 
@@ -1140,7 +1154,7 @@ async function guard(req, env, ctx, visitor, ip, path) {
     }
     // Shadow mode: watch, do not block. A decoy keeps answering, and with the same content, so
     // a second look does not show the visitor that the first answer was a trap.
-    const again = await decoy(env, path, visitor, false);
+    const again = await decoy(env, path, visitor, false, req.method);
     if (!again) return PASS;
     await sleep(tarpitMs(env));
     return again.response;
@@ -1167,7 +1181,7 @@ async function guard(req, env, ctx, visitor, ip, path) {
   }
 
   // 3. Decoy path: hand out fresh bait, flag, answer slowly.
-  const found = await decoy(env, path, visitor, true);
+  const found = await decoy(env, path, visitor, true, req.method);
   if (found) {
     await flag(env, ctx, req, visitor,
       found.honey ? 'opened decoy listed in robots.txt or a hidden link' : 'opened decoy', 'MEDIUM', base);
@@ -1261,7 +1275,7 @@ async function countStrike(req, env, ctx, visitor, path, status) {
       : 'probes for sensitive paths';
     await flag(env, ctx, req, visitor, `${n} ${what}`, 'MEDIUM', block);
   } else {
-    await store(env, k, String(n), 600, 0.5);
+    await store(env, k, String(n), strikeSeconds(env), 0.5);
   }
 }
 

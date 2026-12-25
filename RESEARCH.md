@@ -1630,3 +1630,65 @@ What changed because of it:
 - README: one bullet. `wrangler.toml`: one new variable; route, KV id and secrets untouched.
   Nothing deployed.
 - Tests: 585 -> 605, all passing (suite run 3 times before the commit).
+
+## 2026-12-25 (thirtieth run, 00:55 UTC)
+
+Firecrawl worked this time: three searches, three pages read, two X searches (eight lookups).
+
+What was new:
+
+- **Unit 42's defence guide for these frameworks** (not opened before). Mostly about networks
+  and sign-in systems. For a web site: the agents pair frantic bursts with pauses of hours or
+  days, which slips under any count that forgets quickly, so it advises long look-back
+  windows; a sudden rise in malformed requests and error answers from one source is a mark;
+  so is one source switching between user-agent families within a minute (already counted
+  here as the client mix); error messages should say little; automated responses should be
+  ones that can be undone. It counts 38 such platforms and says about one campaign in ten
+  got in through a web application.
+  [Unit 42](https://unit42.paloaltonetworks.com/defense-against-agentic-offensive-frameworks/)
+- **Google's post on ARTEX and similar frameworks** (cited here before through others, now
+  read). Each run of actions lasted about 2 to 25 seconds, with long pauses between; one web
+  server intrusion left 240 log events and errors that look like workers overwriting each
+  other. The `artex-probe` file names and `ArtexProbe` account names are already counted.
+  The rest is about cloud accounts and internal networks.
+  [Google Threat Intelligence](https://cloud.google.com/blog/topics/threat-intelligence/artex-and-friends-enter-agentic-offensive-frameworks)
+- **New Jersey's state cyber cell (NJCCIC) round-up for 2026.** A summary of others' work.
+  One detail not logged before, given as Google's: the agents' page reader fetches a page's
+  HTML and none of its images, stylesheets or fonts. I did not find that sentence in the
+  Google post itself, so it is "as cited". It recommends passive decoys and planted keys and
+  advises against hack-back, as this project already does.
+  [NJCCIC](https://www.cyber.nj.gov/guidance-and-best-practices/artificial-intelligence/ai-assisted-cyberattacks-in-2026)
+- **X, one critic** (24 December): a tester who says he runs these tools against his own and
+  clients' sites calls "add a decoy" advice false comfort. His points: open fake endpoints
+  drew thousands of unrelated bots a day within seconds of going up; blocking by address
+  ended in thousands of blocked addresses, slowed the site, and the tool still finished;
+  attackers use ordinary Amazon and Google addresses. One account, no figures to check.
+  [X post](https://x.com/brian_chastain/status/2136092655054373184)
+- **X, one more** (24 December): a short post pointing at an article on research into
+  trapping agents with a game they cannot win. Not opened; time-wasting traps are already in
+  the backlog as "fake win" decoys.
+  [X post](https://x.com/Aaron_Lallaa/status/2136191157482749997)
+- **Seen again, not opened:** Cloudflare's incident post, Mallory's summary, the Security
+  Boulevard piece on ArtexPot, ThreatDefence's rule collection, Fortinet. Found but not
+  opened: a Reddit r/pwnhub resource list (written for users of the framework, not
+  defenders), Cybersecurity Insiders, a Windows Forum item on a Microsoft product, Kocho,
+  Picus. No code, address, domain, rule or indicator from any source was used.
+
+What changed because of it:
+
+- **Strike memory is now a setting (`STRIKE_SECONDS`, default 600 as before).** A strike was
+  forgotten after ten minutes, fixed in the code, so an agent that took two strikes, paused
+  for an hour and came back started from zero. Choices made:
+  - The default stays at ten minutes. A longer memory also lets an innocent visitor's stray
+    strikes meet, and that trade is Djuro's to make.
+  - Allowed range 60 seconds (the shortest Workers KV keeps a value) to one day; anything
+    unreadable falls back to 600.
+  - Only the per-address strike count uses it. The count shared between addresses of one
+    client stays in memory for ten minutes; a flag still lasts `BLOCK_SECONDS`.
+- **`HEAD` on a decoy now answers like a web server:** headers and the file's size, no
+  content. Before, the decoy gave its whole content to the answer for a `HEAD` as well. The
+  visitor is flagged as before, in block and in shadow mode. This closes the "check once"
+  item from the last run.
+- README: two bullets. `wrangler.toml`: one new variable; route, KV id and secrets untouched.
+  Nothing deployed.
+- Tests: 605 -> 621, all passing (suite run 3 times before the commit).

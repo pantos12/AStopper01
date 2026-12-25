@@ -16,6 +16,7 @@ crons = ["10 0 * * *"]
 MODE = "shadow"          # "shadow" logs only, "block" refuses flagged visitors (see BLOCK_STATUS)
 BLOCK_SECONDS = "3600"   # block length after a decoy hit; planted-key use blocks 24x longer
 STRIKE_LIMIT = "3"       # scanner-style 404s within 10 minutes before flagging
+STRIKE_SECONDS = "600"   # how long a strike is remembered, in seconds (60 to 86400); a larger value lets strikes from bursts hours apart add up, at more risk of flagging an innocent visitor
 TARPIT_MS = "3000"       # delay added to every answer a flagged visitor gets, a quarter shorter or longer at random
 ALLOW_IPS = ""           # comma-separated IPs of your own scanners and monitors
 ALERT_WEBHOOK = ""       # Slack or Teams incoming-webhook URL (optional)

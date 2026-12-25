@@ -528,9 +528,9 @@ One or two items are taken per automatic run, top first unless research says oth
       addresses against the vendors' published ranges (an outside list to fetch and keep
       current; Cloudflare's verified-bot signal does this better). README pointer at most.
       (Source: Help Net Security on GreyNoise.)
-- [ ] `HEAD` on key files to test whether they exist before fetching: decoys answer `HEAD`
-      like `GET` and flag, so nothing to build; check once that a decoy `HEAD` answer carries
-      no body. (Source: SANS ISC diary 33150.)
+- [x] `HEAD` on key files to test whether they exist before fetching: checked on 2026-12-25
+      (thirtieth run). The decoy handed its whole content to the `Response` on a `HEAD`; it now
+      sends the headers and the size only, and still flags. (Source: SANS ISC diary 33150.)
 - [ ] More self-given tool names with no second source: "ArtexFleet-Recon" (already caught by
       the framework-name rule), an "ai-mass-rce" user-agent and two look-alike names. Not
       added: one source, and they change fastest. Goes with the "New fork names" item.
@@ -539,6 +539,40 @@ One or two items are taken per automatic run, top first unless research says oth
       22:37 UTC), so no X search. The built-in search and page reader were used again.
       Decision for Djuro, unchanged: add credits, run less often, or make the built-in search
       the default.
+- [x] Strike memory setting: `STRIKE_SECONDS` (default 600 as before, 60 to 86400). Done
+      2026-12-25, thirtieth run. (Source: Unit 42 on bursts paired with long pauses; GTIG's
+      2 to 25 second bursts.)
+- [ ] Strike memory follow-ups. Decision for Djuro: raise `STRIKE_SECONDS` on his site (six
+      hours would join bursts either side of a typical pause; the price is that three stray
+      strikes from one address over six hours flag it). Not done: remembering a first strike
+      much longer than later ones; joining bursts by anything other than address and client
+      fingerprint (the shared fingerprint count still lives ten minutes, in memory).
+- [ ] Pages without their parts: one state advisory, citing Google, says the agents' page
+      reader fetches the HTML of a page and none of its images, stylesheets or fonts. Idea: a
+      visitor with many answered pages in a few minutes and not one request for a page part is
+      one strike. Not built: command-line clients, feed readers, link previewers and search
+      crawlers do the same, and a browser with a warm cache asks for few parts; the detail
+      is not in the Google post itself as far as this run could read it. Would need a second
+      source and Djuro's view. (Source: NJCCIC, 2026-12.)
+- [ ] Error-rate spike: Unit 42 lists a sudden rise in malformed requests and 4xx/5xx answers
+      from one source as a mark. Path guessing, missed writes, method sweeps and the changed
+      retry cover parts of it; a plain "share of error answers in a minute" count for one
+      visitor is not built. Goes with the "Error ladder" item above. (Source: Unit 42.)
+- [ ] Decoys attract ordinary bots too: a practitioner who runs these tools against his own
+      and clients' sites says open fake endpoints drew thousands of unrelated bots a day, and
+      that address blocking ended in thousands of blocked addresses while the tool still
+      finished. For AStopper01: the daily summary could say how many flags were decoy hits by
+      plain scanners and how many carried a framework mark, so the owner sees the difference;
+      the README already says blocking an address does not end a session. Decision for
+      Djuro: is the alert webhook getting too noisy on his site? (Source: X post, 2026-12-24.)
+- [ ] Decoys answer every method alike: a `POST` or `DELETE` to a decoy file gets the file
+      with status 200, where a web server would refuse the method. Seen while fixing `HEAD`;
+      not changed, because the decoy sign-in pages must keep accepting `POST`. Small.
+- [ ] Reversible responses only: Unit 42 and the state advisory both say automated responses
+      should be limited to ones that can be undone. AStopper01 already only blocks for a set
+      time; nothing to build. Keep in mind for the WAF-list item (entries must expire).
+- [ ] Research tooling, 2026-12-25 00:55 UTC: Firecrawl worked (three searches, three pages,
+      two X searches; the second X search found nothing).
 
 ## Rejected
 
