@@ -1,6 +1,30 @@
 # AStopper01
 
-A free, self-hosted tripwire for AI hacking agents (ARTEX, Cairn, HexStrike and their forks). One Cloudflare Worker in front of your own site. No vendor in the loop.
+A Cloudflare Worker that sets traps for AI hacking agents. It serves decoy files and logins that real visitors never open, then flags or blocks whoever touches them.
+
+**Status:** passes 664 checks in a local simulation. It hasn't run on a live site yet.
+
+**How it was built:** I chose the idea and the direction. Claude (AI) wrote most of the code, and the commit history shows which commits are its.
+
+## In short
+
+```text
+visitor -> Worker -> your site
+             |
+             +- opens a decoy (/.env, fake admin page) -> flagged
+             +- uses a planted fake key or password    -> flagged, tied to where it was planted
+             +- probes like a scanner                  -> strikes, then flagged
+```
+
+- **Shadow mode first.** By default it only logs, so you can see who would have been blocked.
+- **Fails open.** If the guard breaks, visitors still reach the site.
+- **Every trap is unique.** The fake details differ per install and per visitor, so a tool can't learn them from this repository.
+
+```sh
+node test.mjs   # no packages to install
+```
+
+Why it works this way, with sources: [RESEARCH.md](RESEARCH.md). Every rule and every known gap is listed below.
 
 ## What it does
 
