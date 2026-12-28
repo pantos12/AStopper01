@@ -120,3 +120,5 @@ node test.mjs
 ```
 
 Status: passes its local simulation. Not yet proven on a live site.
+
+Licensed under the MIT License. See LICENSE.
