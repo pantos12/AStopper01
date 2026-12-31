@@ -2,7 +2,73 @@
 
 Notes from the automatic hardening runs. Everything here is paraphrased from public sources and
 treated as untrusted leads: ideas only, defensive only, no code or indicators copied into the Worker
-beyond generic patterns.
+beyond generic patterns. The one exception is the comparison directly below, whose source has an MIT
+licence; what was adapted from it is listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+## Rule comparison: ThreatDefence's open rules (2026-12-31, asked for by Djuro)
+
+Starting point: a Hackers Arise article (14 December) that runs these rules with Suricata over sample
+captures of ARTEX, Hermes and CyberStrikeAI
+([article](https://hackers-arise.com/network-forensics-detecting-ai-driven-intrusions-with-agentic-attack-detection-rules/)).
+It holds no rules of its own, so the collection behind it was read at commit `7078bdb`
+([GitHub](https://github.com/ThreatDefence/agentic-attack-detections)): the shared behaviour rules for
+Suricata and their manual, the web parts of the Zeek, Sigma, Sentinel, Splunk and Elastic versions, the
+web tripwires, and an extract (rule name and what it looks for) of about 380 rules for requests from
+all framework folders. Rules for logs of computers, clouds and Kubernetes were only listed. No sample
+attack or tool was run.
+
+The dividing line: those rules watch a whole network from inside. The Worker sees only requests to
+its own site, and in return it reads HTTPS, knows the site's answer and can act on it.
+
+| Published rule | Here before | Now |
+|---|---|---|
+| Three kinds of web attack from one address in a minute (3801120 to 3801134) | No, only the metadata address and unsigned tokens, each on its own | Added, `ATTACK_MIX` |
+| AI page reader next to attack traffic (hunt 03) | No | Added, one strike; the reader is also a family in `CLIENT_MIX` |
+| API description burst without page parts (hunt 13, first signal) | Partly: a miss on `/swagger` or `/graphql` | Added, `API_DOCS` |
+| Bursts with thinking pauses and no Referer (hunt 13, third signal) | No | Added, `THINK_PAUSES`, with a stricter condition |
+| Callback-service names (3801050 to 3801059, as lookups by the attacked server) | No | Added from the other side: the name inside the request |
+| Default user-agents of the frameworks | ARTEX and forks, HexStrike, CyberStrikeAI, PentAGI | 27 more frameworks |
+| Test words in a URL or body | `artex-probe` and numbered names, on an error only | Added, whatever the answer |
+| AI-assistant files (web Sigma rule, hunt 10) | 3 of 10 as decoys, the rest as misses | All 10 are decoys |
+| MCP and model addresses (hunt 10) | `/mcp`, `/v1/models`, `/api/tags` | `/api/mcp` too; `/sse` left out, see below |
+| Backup and version-control sweep, WSUS services | At the top of the site only | Version-control folders at any depth, the WSUS services, `.save` |
+| Browser name cut off in the middle | No | A family in `CLIENT_MIX`, never a strike by itself |
+| Unsigned token, `zzz-nonexistent`, scanner names, 50 paths with 80% refused, three client families in a minute | Yes, with the same numbers or stricter | No change |
+
+Not possible in a Worker: port scans (3801080, 3801081), an attacked server that downloads a file or
+calls its visitor back (3801135, 3801088), lookups, SSH, Kerberos and TLS fingerprints of tools, model
+traffic leaving a server, consoles of the frameworks running inside a network, and everything read
+from process, cloud or Kubernetes logs. README points to the original rules for those.
+
+Possible but left out, with the reason:
+
+- **Links followed without a Referer** (hunt 13, second signal): needs a learned map of which page
+  links where, from other visitors. Too much memory and too uncertain in a single Worker instance.
+- **Many addresses, few requests each** (rotating proxies): 50 addresses probing one site within 40
+  minutes. There is no single visitor to flag, and one instance sees only part of them. In BACKLOG.
+- **A real backup file answered with 200:** useful as a warning to the owner, but a new kind of
+  message and not a visitor to flag. In BACKLOG.
+- **Tripwire that asks the agent to name its model:** it works by addressing the agent. Stays under
+  Rejected in BACKLOG, as before.
+- **Container-registry pushes, prompt-injection test texts:** only for sites that are a registry or
+  a chat assistant.
+- **Whole browser user-agents** that differ from a real one in the version format only, and names
+  that ordinary software also uses (mergen, mitsu, raptor, nebula, cyber, agent-zero).
+- **`/sse`**: pages use it for live updates; a tab that reconnects by itself would collect strikes.
+
+Where the Worker differs from the published numbers, and why:
+
+- The command-injection pattern does not count a line break followed by `id`, because GraphQL
+  queries are written like that.
+- The published thinking-pauses hunt also fits a search engine or an app that talks to an API. At
+  least half of the guessed paths must therefore be refused or missing.
+- Payloads are decoded twice; the published manual names double encoding as a gap.
+- `../` in a path is resolved before a Worker is called, so there only the target file is seen.
+
+Checked against the collection's recordings of five scanners (request lists only, replayed in the
+local simulation with an ordinary browser name): ffuf, gobuster, dirb and nikto are flagged by the
+decoys and misses that were here before, no sooner than before. sqlmap is not flagged when it hides
+its name, because it sends one kind of attack; the new rule is for a tool that works through a list.
 
 ## 2026-12-18 (first run)
 

@@ -4,6 +4,18 @@ One or two items are taken per automatic run, top first unless research says oth
 
 ## Done
 
+- [x] Comparison with ThreatDefence's open rules, asked for by Djuro (2026-12-31; table in
+      RESEARCH.md). Added: three kinds of attack in a minute and an attack next to an AI page reader
+      (`ATTACK_MIX`), API descriptions collected without a page (`API_DOCS`), guessing with thinking
+      pauses (`THINK_PAUSES`, covers most of "Rhythm signal" and "Pages without their parts" below),
+      callback-service names, the names of 27 more frameworks, their test words, seven more
+      AI-assistant decoys, version-control folders at any depth, and `/api/mcp`.
+- [ ] Left from that comparison. Decisions for Djuro: whether three kinds of attack should flag at
+      once (now one strike per round, so three rounds); whether the owner should get a warning when
+      the site itself answers 200 with a real backup or key file; whether to count probes across all
+      visitors, to notice an agent that changes its address with every request. The small body is now
+      read once and shared, so "Default-name follow-up" below no longer needs that work first.
+
 - [x] Fail open: any KV or internal error passes the request to the origin (2026-12-18).
 - [x] Self-named attack-tool user-agents and "not-found canary" paths count as strikes
       (2026-12-18; source: ThreatDefence, Wiz, Elastic write-ups, see RESEARCH.md).
