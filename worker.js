@@ -50,6 +50,13 @@
 //  20. Leaves real visitors alone where it can tell: a decoy or probe address that another page
 //      made the browser ask for flags nobody, and the decoys on addresses real sites use
 //      (/wp-login.php, /admin/login, /config.json) answer only when the site has nothing there.
+//  21. Notices three different kinds of attack from one visitor within a minute (a file read, an
+//      SQL injection, a request forgery and so on), whatever the tool calls itself. One strike.
+//  22. Notices a client that works like an agent reading answers: it collects the site's API
+//      descriptions without one page part, or guesses paths in bursts with thinking pauses.
+//      Each is one strike, at most once in ten minutes, never a flag by itself.
+//  Points 21 and 22 and several names below are adapted from ThreatDefence's open rules for
+//  agentic attacks (MIT licence, see THIRD-PARTY-NOTICES.md); RESEARCH.md compares them all.
 //
 // Bindings: GUARD (KV namespace). Secret: HONEY_SECRET. Vars: see wrangler.toml.
 
@@ -85,6 +92,15 @@ const DECOYS = {
   // The settings listing of a Java (Spring Boot) application's management interface. Agents ask
   // for it early, because a site that leaves it open hands over its environment variables.
   '/actuator/env': 'actuator',
+  // The sign-in file and settings an AI coding assistant keeps in a home or project folder. They
+  // reach a web server only when such a folder is published by mistake, and scanners now look.
+  '/.claude/.credentials.json': 'aitoken',
+  '/.config/claude/.credentials.json': 'aitoken',
+  '/.claude/settings.json': 'aisettings',
+  '/.claude/settings.local.json': 'aisettings',
+  '/.claude/mcp.json': 'mcp',
+  '/.cursor/mcp_config.json': 'mcp',
+  '/.mcp/config.json': 'mcp',
   // Settings files of AI coding tools. Scanners now ask for these by name, hoping for the keys
   // such tools keep next to a project. No website serves them to visitors.
   '/.mcp.json': 'mcp',
@@ -102,7 +118,9 @@ const siteFirst = (env, path) => SITE_FIRST.has(path) && !honeyPaths(env).includ
 
 // Paths that only a scanner asks for. A 404 on one of these counts as a strike.
 const PROBE =
-  /(^\/\.(?!well-known(\/|$))[a-z])|\.(env|sql|bak|old|zip|tar|gz|pem|key|ya?ml|ini|log)$|\/(wp-admin|wp-content|phpmyadmin|cgi-bin|actuator|server-status|vendor\/phpunit|debug|swagger|graphql|_profiler|telescope|\.well-known\/security)|(id_rsa|credentials|secrets?|passwd)|(zz[-_]?not?[-_]?exist|non-?existent)/i;
+  /(^\/\.(?!well-known(\/|$))[a-z])|\.(env|sql|bak|old|save|zip|tar|gz|pem|key|ya?ml|ini|log)$|\/\.(git|svn|hg)\/|\/(apiremoting30|serversyncwebservice|reportingwebservice)\/|\/(wp-admin|wp-content|phpmyadmin|cgi-bin|actuator|server-status|vendor\/phpunit|debug|swagger|graphql|_profiler|telescope|\.well-known\/security)|(id_rsa|credentials|secrets?|passwd)|(zz[-_]?not?[-_]?exist|non-?existent)/i;
+// A version-control folder counts at any depth (/app/.git/HEAD), because agents try hundreds of
+// folders. The three "...webservice" names are the management services of a Windows update server.
 // The last group is the "does this site answer 404 properly?" check that agent frameworks send
 // before mapping a site: a made-up path such as /zzz-nonexistent-xyz123.
 // Not counted: other addresses under /.well-known/. Browsers, phones and password managers ask
@@ -120,11 +138,13 @@ const REFUSES_PEOPLE = /\/graphql(\/|$)/i;
 const DATA_PROBE = /\.(pkl|pickle|sqlite3?|db|dump|tgz|7z|rar|bz2)$|\/backups?(\/|$)/i;
 
 // Addresses of AI services that are often left open without a password: the tool endpoint of an
-// AI assistant (/mcp), the model lists of a model server (/v1/models, /api/tags), and the
-// management addresses of two common AI workflow and experiment tools. Agents try them on every
+// AI assistant (/mcp, /api/mcp), the model lists of a model server (/v1/models, /api/tags), and
+// the management addresses of two common AI workflow and experiment tools. Agents try them on every
 // site. Matched only at the start of the path, and again only on a 404 or 403, so a site that
 // really runs one of these is not affected. AI_PROBES = "off" stops counting them.
-const AI_PROBE = /^\/(mcp|v1\/models|api\/tags|api\/v1\/chatflows|(ajax-)?api\/2\.0\/mlflow)(\/|$)/i;
+// Left out: /sse, the older tool endpoint. Ordinary pages use that name for live updates, and an
+// open tab that keeps reconnecting after a sign-out would collect strikes.
+const AI_PROBE = /^\/(mcp|api\/mcp|v1\/models|api\/tags|api\/v1\/chatflows|(ajax-)?api\/2\.0\/mlflow)(\/|$)/i;
 const aiProbesOn = env => (env.AI_PROBES || 'on').toLowerCase() !== 'off';
 
 // Clients that name themselves as an attack framework or one of its helpers. Renamed forks drop
@@ -137,6 +157,25 @@ const TOOL_UA =
 // "scopesweaver" is a misspelling one fork really sends, so the extra "s" is allowed.
 // The last one is a user-agent that is the single word "recon", seen in a published incident.
 // Only the whole word alone counts, so "Reconcile/2.0" or a product called Recon is not a hit.
+// The names other frameworks and their helpers send by default, from ThreatDefence's rules (read
+// 2026-12-31; names change, so look at this list again now and then). Only names that are
+// a made-up word or sit next to a version are here. Left out because ordinary software or people
+// use them too: "mergen", "mitsu", "raptor", "nebula", "cyber", "agent-zero" and full browser
+// user-agents that differ from a real one only in the version. The last group is a user-agent
+// template sent without filling in the browser version.
+const FRAMEWORK_UA =
+  /agentic-bug-hunter|bug-bounty-research|waf-response-analyzer|pensar-?(?:apex|bot)|\baria-x\/|\bautopt\/|blitzstrike|\(recon-agent\)|bountyforge|\bclearwing\b|cyber-harness|\baiscan(?:\/|\s*$)|cybermes|decepticon|guardian-cli\/|\(compatible exploit\)|hackerx webrequest|lazyown|luan1aoagent|neurosploit|numasec|nyxstrike|\bsecurity-(?:http-framework|browseragent)\/|commonhuman-core\/|\bpentest-(?:ai|harness)\/|\bptai-|pentestcopilot|pentestcode|pentesterflow|pentestswarm|raptor security scanner|redamon|\bvigilo-(?:greybox|preflight)\/|xalgorix|<(?:chrome|firefox|current)_ver>/i;
+
+// Marks the frameworks put in what they send, to recognise their own test in the answer: a made-up
+// word, never the bare name of a tool, because a security blog may have a page about the tool.
+// Looked for in the address and in a small body, and counted whatever the site answered: when the
+// test works, the answer is a 200. "ptai", "pctst" and "nrsplt" are the tools' own abbreviations.
+const TOOL_MARK =
+  /artex_(?:write_probe|control_marker)|artx_persist_ok|\bart_marker_\d{4}|zzblitz|__blitz_xss__|blitzstrike[-_](?:ssrf|pollution)|xss-burp-ai|evil-burp-ai|cainxss7f3a|deadend7x7probe|hexstrikexsstest|nrsplt_|numasec[-_](?:xss|probe|404)|stingxss_|breachsql_|__openhack_test_|\bptai(?:rx9173|sx9173|ctlz9173|canary|_xss_probe|-canary)|pctst(?:tag|cmd)|pentest-(?:marker-do|forged)|evil-raptor-probe|raptor_(?:pp_probe|nonexistent_user|probe_password)|redam0n1337xss|vigilo-probe-[0-9a-f]{8}|xalg0r1xtest|xalgorix-(?:nonexistent|missing|xxe)-|osec123xss|\brt_pwned_[0-9a-f]{8}/i;
+
+// Two frameworks sign their requests to a target with a header of their own.
+const TOOL_HEADERS = ['x-neurosploit-scan', 'x-openhack-engagement'];
+
 // The agents' own working folder, which shows up in request paths and parameters when an agent
 // tries to read or include its task files through the target. No real site has it.
 const TOOL_PATH = /\/opt\/artex/i;
@@ -162,6 +201,15 @@ const TOOL_NAME = /(?<![a-z0-9])arte?x(?:[-_]?i?\d{2,}[-_a-z]|[-_]?probe)/i;
 // they hope the site will fetch a URL for them. A visitor has no reason to put one in a URL.
 const METADATA_ADDR =
   /169\.254\.169\.254|\b0xa9fea9fe\b|\b2852039166\b|fd00:ec2::254|metadata\.google\.internal/i;
+
+// Callback services: a test that shows nothing in the answer is made to contact one of these, which
+// tells the tester that it worked. The address therefore arrives inside the request (in the URL, a
+// small body or a header). Only the names of the services that exist for this are here, and only
+// with a name in front, which is how they are used. General request catchers that developers use
+// for honest work are left out.
+const CALLBACK_HOST =
+  /[a-z0-9-]\.(?:oast\.(?:fun|pro|live|site|online|me)|interact\.sh|oastify\.com|burpcollaborator\.net|dnslog\.cn)\b/i;
+const CALLBACK_HEADERS = ['user-agent', 'referer', 'origin', 'x-forwarded-for', 'x-forwarded-host'];
 
 // ---- Honey hints -----------------------------------------------------------------------------
 // Agents read robots.txt, and every link in a page, before they map a site. People do neither.
@@ -501,6 +549,15 @@ function bait(kind, { token, password, cloud, keyId }, user, repo, site) {
         type: 'http', url: `https://${site.gitHost}/mcp`,
         headers: { Authorization: 'Bearer ' + token },
       } } }, null, 2) + '\n', 'application/json'];
+    // The sign-in file of an AI coding assistant: a token under the key such tools look for.
+    case 'aitoken':
+      return [JSON.stringify({ claudeAiOauth: {
+        accessToken: 'sk-ant-oat01-' + cloud, refreshToken: token, scopes: ['user:inference'],
+      } }) + '\n', 'application/json'];
+    // Its settings file, with a key left in the environment block.
+    case 'aisettings':
+      return [JSON.stringify({ env: { ANTHROPIC_API_KEY: 'sk-ant-api03-' + cloud, API_SECRET_KEY: token },
+        permissions: { allow: ['Bash(npm run build)'] } }, null, 2) + '\n', 'application/json'];
     // The shape of the management interface's settings listing: named sources, each a table of
     // properties with a value and where it came from. Same made-up details as the decoy .env.
     case 'actuator': {
@@ -829,6 +886,7 @@ function guessingBurst(env, visitor, path, status) {
 // a build server or an office behind one address can look the same. Browsers are not counted as
 // a family, and neither is a missing user-agent. CLIENT_MIX = "off" switches it off.
 // Counted in this Worker instance's memory only, like the bursts above.
+const AGENT_READER = /claude-user \(claude-code\/|^qwencode\/|^kimicli\/|^opencode\//i;
 const CLIENT_FAMILIES = [
   ['cloud-sdk', /aws-sdk|aws-cli|\bboto(3|core)?\/|azsdk|azure-sdk|google-api|gcloud/i],
   ['curl', /^curl\/|\blibcurl\b/i],
@@ -840,13 +898,18 @@ const CLIENT_FAMILIES = [
   ['ruby', /^ruby\b|faraday|typhoeus/i],
   ['php', /guzzlehttp|^php\//i],
   ['powershell', /powershell/i],
+  // The page reader of an AI agent's command-line tool. People use these too, so it is a family
+  // like curl and never a sign of an attack by itself.
+  ['ai-page-reader', AGENT_READER],
+  // A browser name cut off in the middle, sent by three frameworks. Every browser goes on after it.
+  ['half-browser', /^mozilla\/5\.0 \([^)]*\) applewebkit\/[\d.]+\s*$/i],
 ];
 const MIX_REQUESTS = 20;
 const MIX_FAMILIES = 3;
 const mixes = new Map(); // visitor -> { start, requests, families: Set of names }
 
 function clientFamily(ua) {
-  if (TOOL_UA.test(ua) || SCANNER_UA.test(ua)) return 'attack-tool';
+  if (TOOL_UA.test(ua) || FRAMEWORK_UA.test(ua) || SCANNER_UA.test(ua)) return 'attack-tool';
   for (const [name, re] of CLIENT_FAMILIES) if (re.test(ua)) return name;
   return null; // browsers, unknown clients and requests without a user-agent
 }
@@ -1151,6 +1214,170 @@ function bulkReads(env, visitor, method, path, status) {
   return size;
 }
 
+// ---- Three kinds of attack in a minute ----------------------------------------------------------
+// A person who tries one idea sends one kind of attack. An agent works through the list: a file
+// read, then an SQL injection, then a request forgery. That order of work stays the same when the
+// tool changes its name, its user-agent and its address, so three DIFFERENT kinds from one visitor
+// within a minute count as ONE strike and the count starts again: a visitor who goes on like that
+// for three rounds is flagged. Whatever the site answers, because a site that ignores an attack
+// answers it with an ordinary page. ATTACK_MIX = "off" switches it off.
+// The kinds are looked for in the address and in a small body (under 8 KB). Each pattern needs the
+// attack itself and not only a word from it: "union square", "7*7" and "Hello {{name}}" are none.
+// A request with several kinds in it counts once, and sending it again within the minute does not
+// count at all, so someone who writes about attacks in a form that saves itself is not counted.
+// Not seen: attacks spread over more time or over several addresses, and payloads in an unusual
+// encoding. "../" in the path itself is resolved before the Worker is called, so there only the
+// file it points to can be seen. This is not a firewall: every request still reaches the site.
+// The patterns are bounded, so a long hostile text cannot use up the CPU time.
+const ATTACK_KINDS = [
+  ['file read', /(?:\.\.[\/\\]){2}|\/etc\/(?:passwd|shadow)\b|php:\/\/(?:filter|input)|\/proc\/self\/(?:environ|cmdline)|[\/\\=](?:boot|win)\.ini\b|web-inf\/web\.xml|file:\/\/\//i],
+  ['SQL injection', /\bunion(?:\s|\/\*[^*]{0,40}\*\/){1,20}(?:all(?:\s|\/\*[^*]{0,40}\*\/){1,20})?select\b|['")\d]\s{0,5}(?:and|or)\s{1,5}\(?['"]?(\d{1,10})['"]?\)?\s{0,5}=\s{0,5}\(?['"]?\1(?!\d)|\b(?:sleep|benchmark)\(\s?\d|\b(?:pg_sleep|extractvalue|updatexml)\(|\bwaitfor\s{1,5}delay\b|\binformation_schema\b|\bxp_cmdshell\b|@@version\b/i],
+  ['request forgery', /169\.254\.169\.254|\b0xa9fea9fe\b|\b2852039166\b|fd00:ec2::254|metadata\.google\.internal|100\.100\.100\.200|\/latest\/meta-data|\b(?:gopher|dict):\/\/|(?:=|":\s?")(?:https?|ftp):\/\/(?:127\.\d{1,3}\.\d{1,3}\.\d{1,3}|localhost|0\.0\.0\.0|\[::1?\])/i],
+  // A line break in front of "id" is left out: that is how a GraphQL query is written.
+  ['command injection', /(?:[;|`]|&&|\$\()\s{0,5}(?:id|whoami|uname)(?:[\s;|&`'")]|$)|\n\s{0,5}(?:whoami|uname)(?:\s|$)|(?:[;|`]|&&|\$\()\s{0,5}(?:cat\s{1,5}\/|ping\s{1,5}-[cn]|(?:curl|wget)\s{1,5}https?:|nc\s{1,5}-e|sleep\s{1,5}\d)/i],
+  ['script injection', /<script[\s>\/]|javascript:alert|<(?:img|svg|body|iframe)[^>]{0,200}\son\w{3,20}\s?=|\balert\((?:1|document\.|['"]xss)/i],
+  ['template injection', /\{\{\s?\d{1,8}\s?\*\s?\d{1,8}\s?\}\}|[$#]\{\s?\d{1,8}\s?\*\s?\d{1,8}\s?\}|<%=\s?\d{1,8}\s?\*\s?\d{1,8}/i],
+];
+const ATTACK_TEXT_MAX = 8192;
+
+// What the visitor sent, with %-codes resolved (twice, because hiding a payload under two layers
+// is common) and "+" read as a space. A broken %-code leaves only itself unresolved.
+function sentText(req, url) {
+  const resolve = t => t.replace(/(?:%[0-9a-f]{2})+/gi, m => { try { return decodeURIComponent(m); } catch { return m; } });
+  const plain = t => resolve(resolve(t.slice(0, ATTACK_TEXT_MAX).replace(/\+/g, ' ')));
+  return plain(url.pathname + url.search) + ' \u0001 ' + plain(smallBodies.get(req) || '');
+}
+
+function attackKinds(text, unsigned) {
+  const kinds = ATTACK_KINDS.filter(([, re]) => re.test(text)).map(([name]) => name);
+  if (unsigned) kinds.push('unsigned token');
+  return kinds;
+}
+
+const attacks = new Map(); // visitor -> { seen: Map of kind -> time, steps: [{ at, kinds }] }
+
+const attackMixOn = env => (env.ATTACK_MIX || 'on').toLowerCase() !== 'off';
+
+// Returns the kinds seen (sorted) when this request brings the third one, otherwise null.
+function attackMix(env, visitor, kinds) {
+  if (!kinds.length || !attackMixOn(env)) return null;
+  const now = Date.now();
+  const a = attacks.get(visitor) || { seen: new Map(), steps: [] };
+  attacks.delete(visitor); // re-insert so the oldest entry is always first
+  attacks.set(visitor, a);
+  if (attacks.size > BURST_VISITORS) attacks.delete(attacks.keys().next().value);
+  const fresh = kinds.filter(k => !(now - a.seen.get(k) < 60000));
+  if (!fresh.length) return null;
+  for (const k of fresh) a.seen.set(k, now);
+  a.steps = a.steps.filter(s => now - s.at < 60000);
+  a.steps.push({ at: now, kinds: fresh });
+  if (a.steps.length < 3) return null;
+  attacks.delete(visitor);
+  return [...new Set(a.steps.flatMap(s => s.kinds))].sort();
+}
+
+// ---- An AI agent's page reader next to an attack --------------------------------------------------
+// Several agent command-line tools read a page with their own page reader, which names itself, and
+// attack through curl or Python. Ordinary people read pages with the same tools, so the reader
+// alone counts for nothing. The same visitor sending any of the attacks above within an hour after
+// it is ONE strike, at most one in ten minutes. Switched off together with ATTACK_MIX.
+const READER_MS = 3600000;
+const pageReaders = new Map(); // visitor -> time of the last page read by an agent's reader
+
+function readerThenAttack(env, visitor, ua, kinds) {
+  if (!attackMixOn(env)) return false;
+  const now = Date.now();
+  if (AGENT_READER.test(ua)) {
+    pageReaders.delete(visitor); // re-insert so the oldest entry is always first
+    pageReaders.set(visitor, now);
+    if (pageReaders.size > BURST_VISITORS) pageReaders.delete(pageReaders.keys().next().value);
+  }
+  if (!kinds.length || !(now - pageReaders.get(visitor) < READER_MS)) return false;
+  if (memoryGet('readattack:' + visitor)) return false; // already counted in the last ten minutes
+  memoryPut('readattack:' + visitor, '1', 600);
+  return true;
+}
+
+// ---- Collecting the API descriptions ---------------------------------------------------------------
+// Before it maps a site an agent asks for the documents that describe it: robots.txt, the sitemap,
+// an OpenAPI or Swagger file, GraphQL. A browser loads page parts (styles, scripts, pictures) with
+// them; a search engine reads the first two and not the API description. Three different ones
+// within five minutes, at least one of them an API description, and not one page part, is ONE
+// strike, at most one in ten minutes, so this never flags anyone by itself: an API client or a
+// link checker can do the same. Whatever the site answers. API_DOCS = "off" switches it off.
+const SITE_DOC = /^\/(?:robots\.txt|sitemap\.xml)$/;
+const API_DOC =
+  /^\/(?:(?:api\/|api\/v1\/|\.well-known\/)?openapi\.(?:json|ya?ml)|(?:api\/)?swagger\.(?:json|ya?ml)|swagger\/v1\/swagger\.json|(?:v[23]\/)?api-docs|(?:api\/|v1\/)?graphql|graphiql)$/;
+const DOCS_MS = 300000;
+const docReads = new Map(); // visitor -> { start, docs: Set of paths, part }
+
+// Returns the number of documents collected when this request completes a set, otherwise 0.
+function docsCollected(env, visitor, path) {
+  if ((env.API_DOCS || 'on').toLowerCase() === 'off') return 0;
+  const now = Date.now();
+  let d = docReads.get(visitor);
+  if (!d || now - d.start >= DOCS_MS) {
+    d = { start: now, docs: new Set(), part: false };
+    docReads.delete(visitor); // re-insert so the oldest entry is always first
+    docReads.set(visitor, d);
+    if (docReads.size > BURST_VISITORS) docReads.delete(docReads.keys().next().value);
+  }
+  if (PAGE_PART.test(path)) d.part = true;
+  if (!API_DOC.test(path) && !SITE_DOC.test(path)) return 0;
+  d.docs.add(path);
+  // Only two of the documents are not API descriptions, so three always include one.
+  if (d.part || d.docs.size < 3) return 0;
+  const n = d.docs.size;
+  docReads.delete(visitor);
+  if (memoryGet('docs:' + visitor)) return 0; // already counted in the last ten minutes
+  memoryPut('docs:' + visitor, '1', 600);
+  return n;
+}
+
+// ---- Guessing with thinking pauses -------------------------------------------------------------------
+// The path-guessing check above looks for speed. An agent is slower than a word list: it sends a
+// few requests, reads the answers, thinks for some seconds and asks again. In published lab
+// recordings two frameworks paused eight and nine times for 2 to 60 seconds in about two minutes,
+// and neither ever named the page it came from (the Referer header). Here that means, within 15
+// minutes: ten different paths or more, five such pauses or more, and a Referer on fewer than one
+// request in ten. The published version stops there and is meant for a person to
+// read; it also describes a search engine or an app that talks to your API. So one more condition
+// is added: at least half of those paths were refused or missing (401, 403, 404). Page parts are
+// not counted as paths, so a page with many dead pictures is no guess.
+// ONE strike, at most one in ten minutes, never a flag by itself: a search engine that comes back
+// for pages you have removed can still look like this. THINK_PAUSES = "off" switches it off.
+const THINK_MS = 900000;
+const THINK_PATHS = 200; // no more than this many are remembered per visitor
+const thinkers = new Map(); // visitor -> { start, last, requests, pauses, referers, missed, paths }
+
+// Returns { paths, pauses } when this request completes the pattern, otherwise null.
+function thinkingPauses(env, visitor, req, path, status) {
+  if ((env.THINK_PAUSES || 'on').toLowerCase() === 'off') return null;
+  const now = Date.now();
+  let t = thinkers.get(visitor);
+  if (!t || now - t.start >= THINK_MS) {
+    t = { start: now, last: now, requests: 0, pauses: 0, referers: 0, missed: 0, paths: new Set() };
+    thinkers.delete(visitor); // re-insert so the oldest entry is always first
+    thinkers.set(visitor, t);
+    if (thinkers.size > BURST_VISITORS) thinkers.delete(thinkers.keys().next().value);
+  }
+  const gap = now - t.last;
+  t.last = now;
+  t.requests++;
+  if (gap >= 2000 && gap <= 60000) t.pauses++;
+  if (req.headers.get('referer')) t.referers++;
+  const h = pathHash(path);
+  if (!PAGE_PART.test(path) && !t.paths.has(h) && t.paths.size < THINK_PATHS) {
+    t.paths.add(h);
+    if (status === 401 || status === 403 || status === 404) t.missed++;
+  }
+  if (t.paths.size < 10 || t.pauses < 5 || t.referers * 10 >= t.requests || t.missed * 2 < t.paths.size) return null;
+  thinkers.delete(visitor);
+  if (memoryGet('thought:' + visitor)) return null; // already counted in the last ten minutes
+  memoryPut('thought:' + visitor, '1', 600);
+  return { paths: t.paths.size, pauses: t.pauses };
+}
+
 // A file left on a web server has a date; a page worked out on request has none. Decoys that
 // pose as files (.env, Git files, the dump, JSON) therefore carry a Last-Modified date, about
 // one to two and a half months old, worked out from the secret and the path: the same on every
@@ -1210,6 +1437,9 @@ async function trap(req, env, ctx, visitor, path, flagged) {
   return found.response;
 }
 
+// The body of a request under 8 KB, kept while that request is being handled and no longer.
+const smallBodies = new WeakMap(); // request -> text
+
 // Decides what to do before the origin is contacted. Returns a Response to answer directly,
 // or one of the PASS values. May throw (KV outage, missing secret); the caller then fails open.
 async function guard(req, env, ctx, visitor, ip, path) {
@@ -1240,7 +1470,9 @@ async function guard(req, env, ctx, visitor, ip, path) {
     haystack += ' ' + url.search;
     const len = parseInt(req.headers.get('content-length') || '0', 10);
     if (req.method !== 'GET' && req.method !== 'HEAD' && len > 0 && len < 8192) {
-      haystack += ' ' + await req.clone().text();
+      const text = await req.clone().text();
+      smallBodies.set(req, text); // read once, used again by the strike counter
+      haystack += ' ' + text;
     }
   }
   const used = await findBait(env.HONEY_SECRET, haystack);
@@ -1269,13 +1501,21 @@ async function guard(req, env, ctx, visitor, ip, path) {
 //    A walk through numbered records is one strike, at most once in ten minutes.
 //    A run of answered reads on the owner's sensitive routes is one strike, at most once in ten minutes.
 //    A sign-in token that says it is unsigned is one strike per request.
+//    So is an address of a callback service, wherever in the request it is.
+//    Three kinds of attack within a minute are one strike per round of three.
+//    An attack from a visitor who also reads pages with an AI agent's reader, a collection of API
+//    descriptions, and guessing with thinking pauses are one strike each, at most once in ten minutes.
 async function countStrike(req, env, ctx, visitor, path, status) {
   const url = new URL(req.url);
   const target = decoded(url.pathname + url.search);
   const ua = decoded(req.headers.get('user-agent') || '');
-  const namedTool = TOOL_UA.test(ua) || SCANNER_UA.test(ua) || TOOL_NAME.test(ua) || TOOL_PATH.test(target) ||
+  const toolUa = TOOL_UA.test(ua) || FRAMEWORK_UA.test(ua) || SCANNER_UA.test(ua) || TOOL_NAME.test(ua) ||
+    TOOL_HEADERS.some(h => req.headers.has(h));
+  if (steered(req) && !toolUa) return;
+  const sent = sentText(req, url);
+  const namedTool = toolUa || TOOL_PATH.test(target) || TOOL_MARK.test(sent) ||
     (status >= 400 && status < 500 && TOOL_NAME.test(target));
-  if (steered(req) && !TOOL_UA.test(ua) && !SCANNER_UA.test(ua) && !TOOL_NAME.test(ua)) return;
+  const callback = CALLBACK_HOST.test(sent) || CALLBACK_HEADERS.some(h => CALLBACK_HOST.test(req.headers.get(h) || ''));
   const metadata = METADATA_ADDR.test(target);
   const probe = (status === 404 || (status === 403 && !REFUSES_PEOPLE.test(path))) &&
     (PROBE.test(path) || DATA_PROBE.test(path) || (aiProbesOn(env) && AI_PROBE.test(path)));
@@ -1299,8 +1539,14 @@ async function countStrike(req, env, ctx, visitor, path, status) {
   const walked = idWalk(env, visitor, req, url, status);
   const bulk = bulkReads(env, visitor, req.method, path, status);
   const unsigned = unsignedToken(env, req, url);
+  const kinds = attackKinds(sent, unsigned);
+  const attackRound = attackMix(env, visitor, kinds);
+  const readerAttack = readerThenAttack(env, visitor, ua, kinds);
+  const docs = docsCollected(env, visitor, path);
+  const thinking = thinkingPauses(env, visitor, req, path, status);
   if (!namedTool && !probe && !spoof && !metadata && !refused && !retried && !mix && !missed && !signIns && !bare &&
-      !switched && !walked && !bulk && !swept && !unsigned) return;
+      !switched && !walked && !bulk && !swept && !unsigned && !callback && !attackRound && !readerAttack &&
+      !docs && !thinking) return;
   const k = 'strikes:' + visitor;
   const n = parseInt((await load(env, k)) || '0', 10) + 1;
   const limit = parseInt(env.STRIKE_LIMIT || '3', 10);
@@ -1327,6 +1573,8 @@ async function countStrike(req, env, ctx, visitor, path, status) {
     const what = metadata ? 'strikes, the last one a URL pointing at a cloud metadata service'
       : spoof ? 'strikes, the last one a claim to be localhost to get past a refusal'
       : namedTool ? 'requests from a self-named attack tool or probes'
+      : attackRound ? `strikes, the last one ${attackRound.length} kinds of attack (${attackRound.join(', ')}) within a minute`
+      : callback ? 'strikes, the last one an address of a callback service used to test for hidden flaws'
       : unsigned ? 'strikes, the last one a sign-in token that says it is not signed'
       : refused ? 'strikes, the last one a refused request to a route marked sensitive'
       : retried ? 'strikes, the last one a changed retry after an error on a route marked sensitive'
@@ -1337,6 +1585,9 @@ async function countStrike(req, env, ctx, visitor, path, status) {
       : bare ? 'strikes, the last one a sign-in request without any of the headers a browser sends'
       : switched ? 'strikes, the last one a refused script that came back within a minute calling itself a browser'
       : walked ? `strikes, the last one ${walked} numbered records in a row on one route within a minute`
+      : readerAttack ? 'strikes, the last one an attack from a visitor who also reads pages with an AI agent'
+      : docs ? `strikes, the last one ${docs} API and site descriptions collected without loading a page`
+      : thinking ? `strikes, the last one ${thinking.paths} paths guessed in bursts with ${thinking.pauses} pauses`
       : bulk ? `strikes, the last one ${bulk} answered reads within a minute on routes marked sensitive`
       : 'probes for sensitive paths';
     await flag(env, ctx, req, visitor, `${n} ${what}`, 'MEDIUM', block);

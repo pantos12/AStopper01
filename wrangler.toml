@@ -41,6 +41,9 @@ LOGIN_BROWSER_ONLY = "off"    # "on" only if nothing but browsers uses your sign
 UA_SWITCH = "on"              # one strike (never a flag by itself, at most one in ten minutes) when a request your site refused to a script (curl, Python and so on) comes back within a minute for the same path calling itself a browser; "off" switches it off
 ID_WALK = "30"                # different record numbers in a row (/invoice/1, /invoice/2 ... or ?invoice=1, 2 ...) one visitor may fetch on one route in a minute; reaching it is one strike, at most one in ten minutes. "0" switches it off; values under 10 count as off
 AI_PROBES = "on"              # count a 404 or 403 on the addresses of open AI services (/mcp, /v1/models, /api/tags and similar) as a scanner-style miss; "off" stops that
+ATTACK_MIX = "on"             # one strike when a visitor sends three different kinds of attack (file read, SQL injection, request forgery and so on) within a minute, or any of them within an hour after reading pages with an AI agent's page reader; "off" switches both off
+API_DOCS = "on"               # one strike (never a flag by itself, at most one in ten minutes) when a visitor collects three of robots.txt, the sitemap and your API descriptions within five minutes without loading one page part; "off" switches it off
+THINK_PAUSES = "on"           # one strike (never a flag by itself, at most one in ten minutes) for ten or more guessed paths in bursts with pauses of 2 to 60 seconds and no Referer, half of them refused or missing; "off" switches it off
 SENSITIVE_READS = "120"       # GET requests one visitor may have answered in a minute on the routes in SENSITIVE_PATHS; reaching it is one strike, at most one in ten minutes. "0" switches it off; values under 10 count as off
 
 # Secret, set once with hidden input:  npx wrangler secret put HONEY_SECRET
