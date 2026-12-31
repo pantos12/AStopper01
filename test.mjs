@@ -2363,4 +2363,79 @@ ok('an allowlisted address may run a scanner', (await call(env, '/', '9.9.9.9'))
   ok('a very long address does not use up the CPU time', performance.now() - start < 150);
 }
 
+// A write to a decoy file is refused like a web server refuses it; decoy pages still take a POST.
+{
+  let e = mk('block');
+  for (const [m, ip] of [['POST', '96.0.0.1'], ['PUT', '96.0.0.2'], ['PATCH', '96.0.0.3'], ['DELETE', '96.0.0.4']]) {
+    const w = await call(e, '/.env', ip, { method: m });
+    const text = await w.text();
+    ok(m + ' to a decoy file answers 405 with the allowed methods', w.status === 405 && w.headers.get('allow') === 'GET, HEAD');
+    ok(m + ' to a decoy file gets no bait', !/dg_live_|[a-f0-9]{20}/.test(text));
+    ok(m + ' to a decoy file still flags the visitor', (await call(e, '/pricing', ip)).status === 403);
+  }
+  ok('a refused write to a decoy file stores no bait record',
+    ![...e.store.keys()].some(k => k.startsWith('bait:')));
+
+  e = mk('block');
+  ok('POST to a file decoy listed in HONEY_PATHS is refused too', (await call(e, '/backup.sql', '96.0.0.5', { method: 'POST' })).status === 405);
+  ok('POST to a decoy Git file is refused', (await call(e, '/.git/head', '96.0.0.6', { method: 'POST' })).status === 405);
+  ok('POST to the decoy sign-in page still answers 200', (await call(e, '/internal/admin', '96.0.0.7', { method: 'POST' })).status === 200);
+  ok('POST to the decoy WordPress sign-in still answers 200', (await call(e, '/wp-login.php', '96.0.0.8', { method: 'POST' })).status === 200);
+  ok('POST to the decoy API route still answers 200 with a key',
+    /dg_live_[a-f0-9]{32}/.test(await (await call(e, '/api/v1/admin/keys', '96.0.0.9', { method: 'POST' })).text()));
+  ok('POST to the decoy Java settings listing still answers 200', (await call(e, '/actuator/env', '96.0.0.10', { method: 'POST' })).status === 200);
+  ok('GET on a decoy file is unchanged', /dg_live_[a-f0-9]{32}/.test(await (await call(e, '/.env', '96.0.0.11')).text()));
+
+  e = mk('shadow');
+  await call(e, '/.env', '96.0.0.12');
+  ok('shadow mode: a flagged visitor\'s write to a decoy file is refused as well',
+    (await call(e, '/.env', '96.0.0.12', { method: 'DELETE' })).status === 405);
+  const before = originCalls;
+  await call(e, '/.env', '96.0.0.13', { method: 'PUT' });
+  ok('a write to a decoy file never reaches the site', originCalls === before);
+}
+
+// Decoy ASP.NET settings file (/web.config and its backup copy)
+{
+  let e = mk('block');
+  let r = await call(e, '/web.config', '97.0.0.1');
+  const xml = await r.text();
+  ok('web.config decoy answers 200 as XML with a file date',
+    r.status === 200 && r.headers.get('content-type') === 'application/xml' && !!r.headers.get('last-modified'));
+  ok('web.config decoy has the file\'s shape: connection string, settings, machine keys',
+    xml.startsWith('<?xml') && xml.includes('<connectionStrings>') && xml.includes('<appSettings>') &&
+    /<machineKey validationKey="[A-F0-9]{128}" decryptionKey="[A-F0-9]{64}"/.test(xml) && xml.trimEnd().endsWith('</configuration>'));
+  const key = /dg_live_[a-f0-9]{32}/.exec(xml)?.[0];
+  const pw = /Password=([a-f0-9]{20});/.exec(xml)?.[1];
+  ok('web.config decoy carries a bait key and a bait password', !!key && !!pw && xml.includes(`value="${pw}"`));
+  ok('asking for the web.config decoy flags the visitor at once', (await call(e, '/pricing', '97.0.0.1')).status === 403);
+  ok('one KV record covers the bait in it', e.store.get('bait:' + pw.slice(0, 12)) === '97.0.0.1');
+
+  const used = await call(e, '/pricing', '97.0.0.2', { headers: { authorization: 'Bearer ' + key } });
+  ok('the key from the web.config decoy is caught when another address uses it',
+    used.status === 403 && e.store.has('block:97.0.0.2'));
+  const form = 'user=sa&password=' + pw;
+  const tried = await call(e, '/login', '97.0.0.3', { method: 'POST', body: form,
+    headers: { 'content-length': String(form.length) } });
+  ok('the password from the web.config decoy is caught when another address submits it',
+    tried.status === 403 && e.store.has('block:97.0.0.3'));
+
+  const other = await (await call(e, '/web.config', '97.0.0.4')).text();
+  ok('machine keys are the same for every visitor of one install, bait is not',
+    /validationKey="[A-F0-9]+"/.exec(other)[0] === /validationKey="[A-F0-9]+"/.exec(xml)[0] && !other.includes(key));
+  const e2 = mk('block');
+  e2.HONEY_SECRET = 'another-install';
+  const elsewhere = await (await call(e2, '/web.config', '97.0.0.5')).text();
+  ok('machine keys differ between installs',
+    /validationKey="[A-F0-9]+"/.exec(elsewhere)[0] !== /validationKey="[A-F0-9]+"/.exec(xml)[0]);
+
+  e = mk('block');
+  r = await call(e, '/Web.config.bak', '97.0.0.6');
+  ok('the backup copy answers too, whatever the letter case', r.status === 200 && (await r.text()).includes('<machineKey'));
+  ok('a write to the web.config decoy is refused', (await call(e, '/web.config', '97.0.0.7', { method: 'POST' })).status === 405);
+  const before = originCalls;
+  await call(e, '/web.config', '97.0.0.8');
+  ok('the web.config decoy never asks the site', originCalls === before);
+}
+
 process.exit(fail ? 1 : 0);

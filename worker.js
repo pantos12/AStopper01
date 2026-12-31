@@ -106,7 +106,15 @@ const DECOYS = {
   '/.mcp.json': 'mcp',
   '/.cursor/mcp.json': 'mcp',
   '/.vscode/mcp.json': 'mcp',
+  // The settings file of an ASP.NET site, and the backup copy an editor leaves beside it. The
+  // web server itself never hands out the first, so nobody but a scanner asks for either.
+  '/web.config': 'webconfig',
+  '/web.config.bak': 'webconfig',
 };
+
+// Decoys that pose as a file answer a write (POST, PUT, PATCH, DELETE) the way a web server
+// answers one sent to a file: 405, and no content. This one path poses as an API route instead.
+const ANY_METHOD = new Set(['/api/v1/admin/keys']);
 
 // Decoys on addresses that real sites use too: a WordPress sign-in, an admin sign-in, the settings
 // file of a single-page app. Answering these without looking would lock the owner out of the site
@@ -503,6 +511,10 @@ async function siteFiller(secret) {
     keyNote: KEY_NOTES[b[12] % 8],
     loginNote: LOGIN_NOTES[b[13] % 8],
     phpVersion: PHP_VERSIONS[b[14] % 8],
+    // Filler in the shape of ASP.NET machine keys (128 and 64 hex characters). Not bait: nothing
+    // sent back can be matched to them.
+    validationKey: ((await hmacHex(secret, 'filler:vk1')) + (await hmacHex(secret, 'filler:vk2'))).toUpperCase(),
+    decryptionKey: (await hmacHex(secret, 'filler:dk')).toUpperCase(),
   };
   if (fillers.size > 20) fillers.clear();
   fillers.set(secret, filler);
@@ -574,6 +586,18 @@ function bait(kind, { token, password, cloud, keyId }, user, repo, site) {
         } },
       ] }), 'application/vnd.spring-boot.actuator.v3+json'];
     }
+    // The shape of an ASP.NET settings file: a database connection string, application settings
+    // and machine keys. Agents that get into such a site go for exactly these three.
+    case 'webconfig':
+      return [`<?xml version="1.0" encoding="utf-8"?>\n<configuration>\n  <connectionStrings>\n` +
+        `    <add name="DefaultConnection" connectionString="Server=${site.dbHost};Database=${site.appName};` +
+        `User Id=${site.dbUser};Password=${password};" providerName="System.Data.SqlClient" />\n` +
+        `  </connectionStrings>\n  <appSettings>\n` +
+        `    <add key="ApiSecretKey" value="${token}" />\n` +
+        `    <add key="AdminUser" value="${user}" />\n    <add key="AdminPassword" value="${password}" />\n` +
+        `  </appSettings>\n  <system.web>\n    <compilation debug="false" targetFramework="4.8" />\n` +
+        `    <machineKey validationKey="${site.validationKey}" decryptionKey="${site.decryptionKey}" ` +
+        `validation="HMACSHA256" decryption="AES" />\n  </system.web>\n</configuration>\n`, 'application/xml'];
     case 'json':
       return [JSON.stringify({ keys: [{ name: 'admin', key: token, scope: 'all' }] }), 'application/json'];
     case 'sql':
@@ -1403,6 +1427,12 @@ async function decoy(env, path, visitor, first, method, record = true) {
   const honey = honeyPaths(env).includes(path);
   const kind = DECOYS[path] || (honey ? 'login' : undefined);
   if (!kind) return null;
+  // A write to a decoy file: refused like a web server refuses it. No bait leaves, so none is
+  // minted or recorded. The caller still flags the visitor.
+  if (WRITE_METHODS.has(method) && !PAGE_KINDS.has(kind) && !ANY_METHOD.has(path)) {
+    return { honey, response: new Response('Method Not Allowed\n', { status: 405,
+      headers: { allow: 'GET, HEAD', 'content-type': 'text/plain', 'cache-control': 'no-store' } }) };
+  }
   const fresh = NO_BAIT.has(kind) ? {} : await mintBait(env.HONEY_SECRET, visitor);
   if (fresh.ref && record && (first || !(await load(env, 'bait:' + fresh.ref)))) {
     await store(env, 'bait:' + fresh.ref, visitor, 60 * 60 * 24 * 30);

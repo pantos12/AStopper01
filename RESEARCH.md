@@ -1758,3 +1758,66 @@ What changed because of it:
 - README: two bullets. `wrangler.toml`: one new variable; route, KV id and secrets untouched.
   Nothing deployed.
 - Tests: 605 -> 621, all passing (suite run 3 times before the commit).
+
+## 2026-12-27 (thirty-first run, 2026-12-28 00:26 UTC)
+
+Firecrawl worked: three searches, two pages read, two X searches, and two Reddit pages that
+could not be opened (nine lookups). `main` now holds the reviewed work (pull request #1,
+merged); `auto-improve` was brought up to `main` before this run's changes.
+
+What was new:
+
+- **A long practitioner essay weighing December's reports** (Cyber News Network on Substack;
+  one author, sources named but not all checked here). For a web site:
+  - Its advice for small teams includes cheap deception by name: fake credentials and fake
+    machine keys in web roots and settings files. It draws the same line this project does:
+    planting bait is defence, running anything on the attacker's side is hack-back.
+  - December's wave against IIS sites went for ASP.NET machine keys.
+  - Published framework markers are fading: it cites Bitdefender for one deployment across
+    66 organisations in which none appeared. Behaviour stayed: near-identical retries and
+    whole reruns against a host already broken into.
+  - One attacker instruction file (a single researcher's post, never seen in use) slows an
+    agent from 58 requests in seven minutes to 10 in thirty.
+  - Agents keep notes per victim and reuse them, so what an agent read stays in use after a
+    clean-up; the essay's point is that bait it read is carried forward too.
+  - It repeats Microsoft's advice on decoys, delays and "fake wins", and warns that a changed
+    prompt alone makes agents much better at spotting a honeypot.
+  [Cyber News Network](https://cyberwarrior76.substack.com/p/agents-didnt-move-the-first-clock)
+- **Gigamon's post on ARTEX** (22 December). Written for executives: know what is exposed to
+  the internet, including forgotten web applications and APIs. Nothing to build from.
+  [Gigamon](https://blog.gigamon.com/2026/12/22/artex-and-the-new-clock-speed-of-cyber-risk/)
+- **Reddit** (search snippets only; the pages could not be opened). Two threads ask how to
+  detect ARTEX once its user-agent is changed, and mention rotating addresses and sign-in
+  names `zzprobe` and `zzq`. One commenter in an older thread says telling the agent a
+  server has honeypots made it more likely to touch the fake credentials.
+  [r/Information_Security](https://www.reddit.com/r/Information_Security/comments/1yss0jm/how_would_you_detect_artex_activity_once_the_user/),
+  [r/cybersecurity](https://www.reddit.com/r/cybersecurity/comments/1ysrrtn/where_would_you_build_detections_for_artex/),
+  [r/cybersecurity, WAF thread](https://www.reddit.com/r/cybersecurity/comments/1yq7m27/is_a_waf_still_enough_when_the_attacker_is_an_ai/)
+- **X** (25 to 28 December): nothing on defence. The first search found no posts. The second
+  found news of intrusions (a US hospital group, a campaign against US government bodies
+  found on servers the attackers left open) and one founder saying customers who ran ARTEX
+  themselves found serious flaws their paid testers had missed.
+  [X post](https://x.com/d0znpp/status/2137203599801307381),
+  [X post](https://x.com/sysxplore/status/2136858673859146143)
+- **Seen again, not opened:** ThreatDefence's rule collection, Unit 42's guide. Found, not
+  opened: 7AI's incident tracker, Cylent and Simbian explainers, a law firm's summary of
+  Microsoft's advice, a video mapping ARTEX to MITRE's frameworks. No code, address, domain,
+  rule or indicator from any source was used.
+
+What changed because of it:
+
+- **Decoy ASP.NET settings file at `/web.config` and `/web.config.bak`** (from the essay).
+  It holds a connection string and settings with the visitor's own fake password and key,
+  so reuse is caught and traced like any other bait. Choices made:
+  - The machine keys in it are filler worked out from the secret: same for every visitor of
+    one install, different between installs. They cannot be traced when used.
+  - It answers without asking the site first. An IIS server never hands out `web.config`,
+    and no page links to it.
+  - `.bak` is included because a backup copy is the form in which this file really leaks.
+- **A write to a decoy file is refused with 405** (backlog item from the last run). `POST`,
+  `PUT`, `PATCH` and `DELETE` on a decoy that poses as a file got the file with status 200,
+  which no web server does. Now: 405, `Allow: GET, HEAD`, no bait, no KV record, and the
+  visitor is flagged as before, in block and in shadow mode. Decoy sign-in pages, the Java
+  settings listing and `/api/v1/admin/keys` still accept a write.
+- README: two bullets. `wrangler.toml` untouched. Nothing deployed.
+- Tests: 664 -> 698, all passing (suite run 3 times before the commit).

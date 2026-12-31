@@ -140,6 +140,13 @@ One or two items are taken per automatic run, top first unless research says oth
       same phone and mobile network shared one fingerprint; strikes could be lost while KV lagged
       or after a spell over budget; a very long address could use up the CPU limit; an unreadable
       `BLOCK_SECONDS` gave a flag that never ended; refusals could be cached.
+- [x] Decoys answer every method alike (2026-12-27). A `POST`, `PUT`, `PATCH` or `DELETE` to a
+      decoy that poses as a file now answers 405 with `Allow: GET, HEAD`, no bait and no KV
+      record; the visitor is flagged as before. Decoy pages (sign-in, WordPress, PHP info, the
+      Java listing) and `/api/v1/admin/keys` still accept a write.
+- [x] Decoy ASP.NET settings file (2026-12-27): `/web.config` and `/web.config.bak`, with the
+      per-visitor bait password and key and filler machine keys. (Source: Cyber News Network
+      essay, 2026-12, "fake machine keys in web roots and config files".)
 
 ## Open
 
@@ -578,14 +585,40 @@ Before adding a signal, write down which real visitor could trigger it and add a
       plain scanners and how many carried a framework mark, so the owner sees the difference;
       the README already says blocking an address does not end a session. Decision for
       Djuro: is the alert webhook getting too noisy on his site? (Source: X post, 2026-12-24.)
-- [ ] Decoys answer every method alike: a `POST` or `DELETE` to a decoy file gets the file
-      with status 200, where a web server would refuse the method. Seen while fixing `HEAD`;
-      not changed, because the decoy sign-in pages must keep accepting `POST`. Small.
 - [ ] Reversible responses only: Unit 42 and the state advisory both say automated responses
       should be limited to ones that can be undone. AStopper01 already only blocks for a set
       time; nothing to build. Keep in mind for the WAF-list item (entries must expire).
 - [ ] Research tooling, 2026-12-25 00:55 UTC: Firecrawl worked (three searches, three pages,
       two X searches; the second X search found nothing).
+- [ ] `web.config` decoy follow-ups. Decisions for Djuro: a site that is plainly not ASP.NET
+      now offers a `web.config` (same question as for the PHP decoys; a per-stack decoy set
+      would settle both). Not built: the machine keys in it are filler, the same for every
+      visitor, so a forged ASP.NET page state signed with them cannot be traced to who took
+      them; `/web.config.old`, `/appsettings.json` and `/appsettings.Production.json` (the
+      newer ASP.NET settings files) are not decoys yet.
+- [ ] Decoy write refusal, what is left: `OPTIONS` on a decoy file still answers 200 with the
+      file; a decoy listed only in `HONEY_PATHS` is a sign-in page and accepts every method.
+- [ ] Slow agents: one essay cites a single researcher's post about an attacker instruction
+      file that throttles an agent from 58 requests in seven minutes to 10 in thirty. No sign
+      it ran against anyone. If it does, every count per minute here goes quiet; decoys, bait
+      and a longer `STRIKE_SECONDS` still work. Nothing built. Goes with "Strike memory
+      follow-ups". (Source: Cyber News Network essay, 2026-12.)
+- [ ] Known marks go missing: the same essay says, citing Bitdefender, that a hunt for the
+      published ARTEX markers would have missed one deployment across 66 organisations, and
+      that what stayed constant was behaviour (near-identical retries, whole reruns against
+      a host already broken into). Supports keeping name lists short here and weighting
+      behaviour; "reruns" goes with the "frameworks re-test" item. Nothing built.
+- [ ] Told about decoys, the agent went looking: one Reddit commenter says telling the agent
+      "this server has honeypots" made it more likely to touch the fake credentials. Search
+      snippet only (Reddit pages could not be opened this run); one account. Sits against the
+      "Decoys are recognised when the agent is told to look" item. Nothing built.
+- [ ] Probe account names `zzprobe` and `zzq`: two Reddit threads ask how to detect ARTEX
+      once its user-agent is changed and mention these sign-in names with rotating addresses.
+      Snippets only, not opened, no second source, so not added. Like "Probe names in
+      request bodies", it would mean reading sign-in bodies on `LOGIN_PATHS`.
+- [ ] Research tooling, 2026-12-28 00:26 UTC: Firecrawl worked (three searches, two pages, two
+      X searches). Reddit pages are refused by Firecrawl's page reader; the structured Reddit
+      providers cost extra credits and were not used.
 
 ## Rejected
 
